@@ -1,47 +1,47 @@
-# Visszajelzés és tesztlista / Feedback and test checklist
+# Feedback and test checklist
 
-Kérlek jelezd / please report: Linux disztró+verzió, rádió típusa, hangkártya/interfész (pl. Digirig, SignaLink), mód.
+Please report: Linux distro + version, rig type, sound card/interface (e.g. Digirig, SignaLink), mode.
 
-## Alap (BPSK31)
-- [ ] Lefordul, elindul, a hangbemenet kiválasztható
-- [ ] Vétel: szöveg dekódolva, AFC követi az állomást, több csatorna (Add ch) működik
-- [ ] Radio dialógus: a típusod szerepel, CAT frekvencia kiolvasható
-- [ ] Adás: PTT be/ki rendben, a TX kikapcsol a szöveg végén (Auto TX), Esc leállít, a PTT SOHA nem ragad be
-- [ ] Hangszint: ALC nem mozdul, a jel tiszta másik vevőn/waterfallon
-- [ ] Makrók (F1–F8), törlés gombok, ADIF napló importálható a naplóprogramodba (frekvencia, mód, sáv helyes?)
+## Basics (BPSK31)
+- [ ] Builds and starts; the audio input can be selected
+- [ ] Receive: text is decoded, AFC follows the station, multiple channels (Add ch) work
+- [ ] Radio dialog: your rig type is listed, the CAT frequency can be read
+- [ ] Transmit: PTT on/off works, TX switches off at the end of the text (Auto TX), Esc stops, PTT NEVER sticks on
+- [ ] Audio level: ALC does not move, the signal is clean on another receiver/waterfall
+- [ ] Macros (F1–F8), clear buttons, ADIF log imports into your logging program (are frequency, mode, band correct?)
 
-## PskDX (csak két DigiPan Next között)
-- [ ] Mode → PskDX; a másik oldal is ugyanabban a módban van, ugyanazon a hangfrekvencián (±12 Hz-en belül rázár)
-- [ ] Adás: TX gomb, szöveg, Enter; a másik oldal dekódolja? Mennyi a kijelzett SNR (dB)?
-- [ ] Gyenge jel: mekkora SNR-nél még dekódol a PskDX, és a PskDX-deep? Hasonlítsd BPSK31-hez ugyanazon az úton.
-- [ ] Hibás keret `[?]` gyakorisága; téves rázárás zajra (kimenet üres kell legyen)
+## PskDX (only between two DigiPan Next stations)
+- [ ] Mode → PskDX; the other side is in the same mode on the same audio frequency (locks within ±12 Hz)
+- [ ] Transmit: TX button, text, Enter; does the other side decode it? What SNR (dB) is shown?
+- [ ] Weak signal: at what SNR do PskDX and PskDX-deep still decode? Compare with BPSK31 over the same path.
+- [ ] Frequency of bad frames `[?]`; false locks on noise (output must stay empty)
 
-## Ismert korlátok
-Esc-nél PskDX adás hirtelen áll le; nincs automatikus csatornakeresés; óraeltérés >±100 ppm nem tesztelt; csak 8 kHz-es hangeszköz (plughw: használható).
+## Known limitations
+On Esc a PskDX transmission stops abruptly; no automatic channel search for PskDX; clock offset beyond ±100 ppm is untested; only 8 kHz audio devices (use plughw:).
 
 ## PSK Reporter
-- [ ] Lokátor megadva, Upload spots: ON; az első próbához kapcsold be a `pskrtest=1`-et a konfigban
-- [ ] Néhány perc múlva az analysis oldalon (https://pskreporter.info/cgi-bin/psk-analysis.pl) megjelennek a jelentéseid? Helyes hívójel, frekvencia (dial + hangfrekvencia), SNR?
-- [ ] Éles üzemben (pskrtest=0) a pskreporter.info térképén látszol vevőként?
-- [ ] Who heard me: megjelenik a lista, reálisak a távolságok?
-- [ ] Téves hívójelek (hibásan dekódolt szöveg miatt)? Jelezd, milyen volt.
+- [ ] Locator entered, Upload spots: ON; for the first test enable `pskrtest=1` in the config
+- [ ] After a few minutes, do your reports appear on the analysis page (https://pskreporter.info/cgi-bin/psk-analysis.pl)? Correct callsign, frequency (dial + audio frequency), SNR?
+- [ ] In live operation (pskrtest=0) do you show up as a receiver on the pskreporter.info map?
+- [ ] Who heard me: does the list appear, are the distances realistic?
+- [ ] Wrong callsigns (caused by badly decoded text)? Tell us what they looked like.
 
 
-## Windows-specifikus ellenőrző lista / Windows checklist
-- [ ] A `digipan.exe` elindul (SmartScreen: További információ → Futtatás mégis)
-- [ ] Mikrofon-hozzáférés bekapcsolva; az Audio input listában megjelenik a rádió hangkártyája; a vízesés él
-- [ ] Vétel: BPSK31 jelek dekódolása, Auto RX csatornák nyílnak
-- [ ] Adás műantennára: a hang a **helyes** kimenetre megy (rádió ALC/teljesítmény reagál); ha nem: `txdevice=` a konfigban (%APPDATA%\digipan\config)
-- [ ] Az adás vége nincs elvágva (az utolsó betű is kimegy a PTT elengedése előtt)
-- [ ] Radio: a modelllista betöltődik, a COM-port megtalálható (Next gomb), Apply után „CAT OK", PTT működik, kilépéskor a rigctld.exe nem marad a Feladatkezelőben
-- [ ] A kép éles/olvasható a saját képernyőfelbontásodon és nagyításán (kis laptop: az ablak elfér-e)
-- [ ] Windows verzió, a hangeszköz neve, a COM-port típusa (Silicon Labs, FTDI…) a visszajelzésben
+## Windows checklist
+- [ ] `digipan.exe` starts (SmartScreen: More info → Run anyway)
+- [ ] Microphone access is enabled; the radio's sound card appears in the Audio input list; the waterfall is alive
+- [ ] Receive: BPSK31 signals are decoded, Auto RX channels open
+- [ ] Transmit into a dummy load: audio goes to the **correct** output (radio ALC/power reacts); if not, set `txdevice=` in the config (%APPDATA%\digipan\config)
+- [ ] The end of the transmission is not cut off (the last letter is sent before PTT is released)
+- [ ] Radio: the model list loads, the COM port is found (Next button), "CAT OK" after Apply, PTT works, rigctld.exe does not stay in Task Manager after exit
+- [ ] The picture is sharp/readable at your screen resolution and scaling (small laptop: does the window fit?)
+- [ ] Include the Windows version, the audio device name and the COM port type (Silicon Labs, FTDI…) in your feedback
 
 
-## 0.5 újdonságok / New in 0.5
-- [ ] Hívójelre kattintás a vett szövegben kitölti a Call mezőt; a rossz szavakra (nem hívójel) nem történik semmi
-- [ ] Lookup: jobb kattintás a gombon, HamQTH-felhasználó + jelszó (vagy API-kulcs) → Name és QTH kitöltődik (sárga), kiírja az országot és a távolságot
-- [ ] Hibás jelszó / nincs hálózat / ismeretlen hívójel érthető üzenetet ad
-- [ ] Fázisszkóp: tiszta BPSK31 jelnél két pont-felhő a vízszintes tengelyen; az AFC-sáv a jel körül kicsi
-- [ ] Colors gomb: a három színskála váltható, újraindítás után megmarad
-- [ ] Szövegmezők: nyilak, Home/End, Delete, kattintás a mezőben
+## New in 0.5
+- [ ] Clicking a callsign in the received text fills the Call field; nothing happens for non-callsign words
+- [ ] Lookup: right-click the button, enter HamQTH user + password (or API key) → Name and QTH are filled (yellow), country and distance are shown
+- [ ] Wrong password / no network / unknown callsign give an understandable message
+- [ ] Phase scope: for a clean BPSK31 signal, two clusters on the horizontal axis; the AFC bar stays small around the signal
+- [ ] Colors button: the three colour maps can be switched and persist after restart
+- [ ] Text fields: arrows, Home/End, Delete, click in the field
