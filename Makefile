@@ -1,0 +1,25 @@
+CC ?= gcc
+CFLAGS ?= -std=c11 -O2 -Wall -Wextra
+all: digipan
+digipan: digipan_next_ui_stream.c psk31.c pskdx.c pskrep.c lookup.c psk31.h pskdx.h pskrep.h lookup.h
+	$(CC) $(CFLAGS) digipan_next_ui_stream.c psk31.c pskdx.c pskrep.c lookup.c -o digipan -lX11 -lasound -lpthread -lm
+tools: tools/pskdx_test
+tools/pskdx_test: tools/pskdx_test.c pskdx.c pskdx.h
+	$(CC) $(CFLAGS) -I. tools/pskdx_test.c pskdx.c -o tools/pskdx_test -lm
+# ---- Windows (cross-compile on Linux with mingw-w64 / llvm-mingw, or natively in MSYS2 MinGW64) ----
+WINCC ?= x86_64-w64-mingw32-gcc
+WINDRES ?= x86_64-w64-mingw32-windres
+WINSRC = digipan_next_ui_stream.c psk31.c pskdx.c pskrep.c lookup.c xwin.c alsa_win.c winport.c
+windows: digipan.exe
+digipan.exe: $(WINSRC) psk31.h pskdx.h pskrep.h lookup.h xwin.h alsa_win.h winport.h digipan.rc digipan.ico
+	$(WINDRES) digipan.rc -O coff -o digipan_rc.o
+	$(WINCC) -std=gnu11 -O2 -Wall $(WINSRC) digipan_rc.o -o digipan.exe -lgdi32 -luser32 -lwinmm -lws2_32 -lm -mwindows -static -lpthread
+
+.PHONY: all tools clean install uninstall windows
+clean:
+	rm -f digipan digipan.exe digipan_rc.o tools/pskdx_test
+PREFIX ?= /usr/local
+install: digipan
+	install -Dm755 digipan $(DESTDIR)$(PREFIX)/bin/digipan
+uninstall:
+	rm -f $(DESTDIR)$(PREFIX)/bin/digipan

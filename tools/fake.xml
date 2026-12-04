@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<receptionReports currentSeconds="1793550000">
+<receptionReport receiverCallsign="DL1ABC" receiverLocator="JO62" senderCallsign="HG0MV" senderLocator="JN97" frequency="14070750" flowStartSeconds="1793549000" mode="PSK31" isSender="1" sNR="-7" />
+<receptionReport receiverCallsign="W1AW" receiverLocator="FN31pr" senderCallsign="HG0MV" frequency="14070760" flowStartSeconds="1793549500" mode="PSK31" sNR="-15" />
+<maxFlowStartSeconds value="1793549500"/>
+</receptionReports>
