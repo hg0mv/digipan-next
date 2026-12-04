@@ -893,8 +893,9 @@ static void chip(int x,int y,const char *t,unsigned long col,unsigned long fillc
     int w=tw(t)+20; rfill(x,y,w,22,11,fillc); rborder(x,y,w,22,11,col); txt(x+10,y+16,t,col);
 }
 static int bx0, by0, bw0, bh0;
+static int full_buf=0;   /* draw() renders the whole window off-screen; nested buffers are then no-ops */
 static void begin_buf(int x,int y,int w,int h) {
-    if(w<1||h<1) return;
+    if(w<1||h<1||full_buf) return;
     if(!buf_pm||w>buf_w||h>buf_h) {
         if(buf_pm) XFreePixmap(dpy,buf_pm);
         buf_w=w>buf_w?w:buf_w; buf_h=h>buf_h?h:buf_h;
@@ -903,7 +904,7 @@ static void begin_buf(int x,int y,int w,int h) {
     dst=buf_pm; ox=x; oy=y; bx0=x; by0=y; bw0=w; bh0=h;
 }
 static void end_buf(void) {
-    if(!dst) return;
+    if(!dst||full_buf) return;
     XCopyArea(dpy,buf_pm,win,gc,0,0,(unsigned)bw0,(unsigned)bh0,bx0,by0);
     dst=0; ox=oy=0;
 }
@@ -1401,16 +1402,16 @@ static void draw_waterfall_cursor(int x,int y,int w,int h) {
     int bw=(int)lrint(PSK_BW/span*w);
     if (bw<3) bw=3;
     XSetForeground(dpy,gc,c.red);
-    XDrawLine(dpy,win,gc,x+tx,y,x+tx,y+h-1);
+    XDrawLine(dpy,dst?dst:win,gc,x+tx,y,x+tx,y+h-1);
     XSetForeground(dpy,gc,c.cyan);
-    XDrawLine(dpy,win,gc,x+tx-bw/2,y,x+tx-bw/2,y+h-1);
-    XDrawLine(dpy,win,gc,x+tx+bw/2,y,x+tx+bw/2,y+h-1);
+    XDrawLine(dpy,dst?dst:win,gc,x+tx-bw/2,y,x+tx-bw/2,y+h-1);
+    XDrawLine(dpy,dst?dst:win,gc,x+tx+bw/2,y,x+tx+bw/2,y+h-1);
     if(atomic_load(&afc_req) && atomic_load(&rx_open) && atomic_load(&tx_state)==0) {   /* where the AFC is actually locked */
         double fa=(double)atomic_load(&rx_freq_mhz)/1000.0;
         if(fabs(fa-tuned)>=0.5 && fa>=center-span/2 && fa<=center+span/2) {
             int ax=x_at_freq(fa,0,w);
             XSetForeground(dpy,gc,c.yellow);
-            XDrawLine(dpy,win,gc,x+ax,y,x+ax,y+h-1);
+            XDrawLine(dpy,dst?dst:win,gc,x+ax,y,x+ax,y+h-1);
         }
     }
     for(int i=0;i<NCH;i++) {            /* the other channels */
@@ -1418,7 +1419,7 @@ static void draw_waterfall_cursor(int x,int y,int w,int h) {
         double fc=(double)(atomic_load(&chans[i].open)?atomic_load(&chans[i].freq_mhz):atomic_load(&chans[i].req_mhz))/1000.0;
         if(fc<center-span/2||fc>center+span/2) continue;
         int cx=x+x_at_freq(fc,0,w); char lb[4]; snprintf(lb,sizeof lb,"%d",i+1);
-        XSetForeground(dpy,gc,c.green); XDrawLine(dpy,win,gc,cx,y,cx,y+h-1);
+        XSetForeground(dpy,gc,c.green); XDrawLine(dpy,dst?dst:win,gc,cx,y,cx,y+h-1);
         txt(cx+4,y+12,lb,c.green);
     }
     last_cursor_x=tx;
@@ -1502,7 +1503,7 @@ static void draw_waterfall(int x,int y,int w,int h) {
     XDrawRectangle(dpy,wf_pixmap,gc,0,0,(unsigned)(w-1),(unsigned)(h-1));
 
     draw_scope_pix(wf_pixmap,w);
-    XCopyArea(dpy,wf_pixmap,win,gc,0,0,(unsigned)w,(unsigned)h,x,y);
+    XCopyArea(dpy,wf_pixmap,dst?dst:win,gc,0,0,(unsigned)w,(unsigned)h,x,y);
     draw_waterfall_cursor(x,y,w,h);
 }
 /* Keep the visible range inside FMIN..FMAX. */
@@ -1571,6 +1572,7 @@ static void draw_rig_button(int x,int y,int w,int h);
 static void draw(void);
 static void draw(void) {
     spectrum_full_redraw = 1;
+    begin_buf(0,0,width,height); full_buf=1;      /* whole frame off-screen, one copy at the end: no flicker */
     fill(0,0,width,height,c.bg);
     vgrad(0,0,width,36,24,33,46,14,20,29);
     for(int gx=0;gx<width;gx+=6) { fill(gx,35,6,2,mixc(c.cyan,rgb(167,139,250),(double)gx/(double)(width>1?width:1))); }   /* accent line: cyan -> violet */
@@ -1596,7 +1598,7 @@ static void draw(void) {
     int cy=wy+wh+8; fill(0,cy,width,CTRL_H,c.panel); line(0,cy,width,cy,c.grid);
     char status[128]; snprintf(status,sizeof status,"Center %.0f Hz     Span %.0f Hz",center,span); txt(16,cy+26,status,c.muted);
     { int maxc=(width-860-300)/7; if(maxc>0) { char rs[160]; snprintf(rs,sizeof rs,"%.*s",maxc,rig_status); txt(300,cy+26,rs,c.muted); } }
-    button(width-860,cy+5,90,31,"Auto RX",atomic_load(&auto_scan)&&atomic_load(&rx_mode)==0); button(width-760,cy+5,90,31,"Add ch",0); button(width-660,cy+5,90,31,"Macros",mac_dlg); draw_rig_button(width-560,cy+5,90,31); tx_button(width-460,cy+5,90,31); button(width-360,cy+5,90,31,atomic_load(&afc_req)?"AFC on":"AFC off",atomic_load(&afc_req)); button(width-260,cy+5,90,31,"SNAP",1); button(width-160,cy+5,90,31,"Auto TX",atomic_load(&tx_auto));
+    button(width-860,cy+5,90,31,"Auto RX",atomic_load(&auto_scan)&&atomic_load(&rx_mode)==0); button(width-760,cy+5,90,31,"Add ch",0); button(width-660,cy+5,90,31,"Macros",mac_dlg); draw_rig_button(width-560,cy+5,90,31); tx_button(width-460,cy+5,90,31); button(width-360,cy+5,90,31,atomic_load(&afc_req)?"AFC on":"AFC off",atomic_load(&afc_req)); button(width-260,cy+5,90,31,"SNAP",0); button(width-160,cy+5,90,31,"Auto TX",atomic_load(&tx_auto));
     int ty=cy+CTRL_H+8, th=height-ty-32; if(th<40)th=40;
     rfill(8,ty,width-16,th,8,c.black); rborder(8,ty,width-16,th,8,tx_active()?c.red:c.grid);
     draw_decode_text_line();
@@ -1612,6 +1614,7 @@ static void draw(void) {
     draw_log_dialog();
     draw_pk_dialog();
     draw_lk_dialog();
+    full_buf=0; end_buf();
     XFlush(dpy);
 }
 static void draw_tx_line_impl(void) {
@@ -2140,6 +2143,30 @@ static char *log_field_ptr(int idx,size_t *mx) {
     }
 }
 static void log_say(const char *m,int ok) { snprintf(log_msg,sizeof log_msg,"%s",m); log_msg_ok=ok; log_msg_until=time(NULL)+6; }
+
+/* SNAP: save the current waterfall picture as a 24-bit BMP in the home folder. */
+static void snap_save(void) {
+    if(!waterfall||wf_width<1||wf_height<1) { log_say("Snapshot: no waterfall yet",0); return; }
+    int w=wf_width,h=wf_height; const char *home=HOME_DIR();
+    time_t t=time(NULL); struct tm lt; localtime_r(&t,&lt);
+    char path[600]; snprintf(path,sizeof path,"%s/digipan_snap_%04d%02d%02d_%02d%02d%02d.bmp",home&&*home?home:".",
+        lt.tm_year+1900,lt.tm_mon+1,lt.tm_mday,lt.tm_hour,lt.tm_min,lt.tm_sec);
+    FILE *f=fopen(path,"wb"); if(!f) { log_say("Snapshot: cannot write file",0); return; }
+    unsigned rowb=((unsigned)w*3+3u)&~3u, dsz=rowb*(unsigned)h, fsz=54+dsz;
+    unsigned char hd[54]={0}; hd[0]='B'; hd[1]='M';
+    #define LE32(o,v) do{hd[o]=(unsigned char)(v);hd[o+1]=(unsigned char)((v)>>8);hd[o+2]=(unsigned char)((v)>>16);hd[o+3]=(unsigned char)((v)>>24);}while(0)
+    LE32(2,fsz); LE32(10,54u); LE32(14,40u); LE32(18,(unsigned)w); LE32(22,(unsigned)h);
+    hd[26]=1; hd[28]=24; LE32(34,dsz); LE32(38,2835u); LE32(42,2835u);
+    fwrite(hd,1,54,f);
+    unsigned char *row=(unsigned char*)calloc(1,rowb); int ok=row!=NULL;
+    for(int y=h-1;ok&&y>=0;y--) {
+        for(int x=0;x<w;x++) { unsigned long pv=wf_palette[waterfall[(size_t)y*(size_t)w+(size_t)x]];
+            row[x*3]=(unsigned char)pv; row[x*3+1]=(unsigned char)(pv>>8); row[x*3+2]=(unsigned char)(pv>>16); }
+        if(fwrite(row,1,rowb,f)!=rowb) ok=0;
+    }
+    free(row); if(fclose(f)!=0) ok=0;
+    const char *bn=strrchr(path,'/'); bn=bn?bn+1:path; char m[160]; snprintf(m,sizeof m,ok?"Saved: %s":"Snapshot failed: %s",bn); log_say(m,ok);
+}
 static void log_add(const Qso *q) {
     if(nqso==qcap) { int nc=qcap?qcap*2:256; Qso *nq=realloc(qsos,(size_t)nc*sizeof *nq); if(!nq) return; qsos=nq; qcap=nc; }
     qsos[nqso++]=*q;
@@ -2727,6 +2754,8 @@ int main(int argc,char **argv) {
                 }
                 if(e.xbutton.button==1 && e.xbutton.x>=width-360 && e.xbutton.x<=width-270 &&
                    e.xbutton.y>=112+WF_H+8+5 && e.xbutton.y<=112+WF_H+8+36) { atomic_store(&afc_req,!atomic_load(&afc_req)); draw(); continue; }
+                if(e.xbutton.button==1 && e.xbutton.x>=width-260 && e.xbutton.x<=width-170 &&
+                   e.xbutton.y>=112+WF_H+8+5 && e.xbutton.y<=112+WF_H+8+36) { snap_save(); draw(); continue; }
                 if(mac_bar_click(e.xbutton.x,e.xbutton.y,(int)e.xbutton.button)) { draw(); continue; }
                 { int ty0=112+WF_H+8+CTRL_H+8, rows=rx_rows();
                   if((e.xbutton.button==1||e.xbutton.button==3) && e.xbutton.y>=ty0+7 && e.xbutton.y<ty0+7+rows*22 && e.xbutton.x>=14 && e.xbutton.x<width-14) {
