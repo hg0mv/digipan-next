@@ -1,70 +1,51 @@
 # DigiPan Next 0.5 – Windows
 
-**Magyar leírás / English summary below.**
+## What you get
+- `digipan.exe` – the program (a single file, no installation, no DLLs needed).
+- `hamlib\bin\` – the Windows tools of Hamlib 4.6.5 (`rigctl.exe`, `rigctld.exe` and DLLs) for rig control (CAT/PTT). The program finds, starts and stops them automatically.
+- Windows **10 or 11** (64-bit) is required. Not tried on Windows 7/8.1.
 
-## Mit kapsz
-- `digipan.exe` – a program (egyetlen fájl, nem kell telepíteni, nincs hozzá DLL).
-- `hamlib\bin\` – a Hamlib 4.6.5 Windowsos programjai (`rigctl.exe`, `rigctld.exe` és DLL-ek) a rádióvezérléshez (CAT/PTT). A program ezeket magától megtalálja és indítja/leállítja.
-- Windows **10 vagy 11** (64 bites) kell. Windows 7/8.1-en nem próbáltam.
+## Starting
+1. Unzip into a folder (e.g. `C:\Radio\DigiPan`), then run `digipan.exe`.
+2. If Windows SmartScreen says "Windows protected your PC": click **More info → Run anyway**. The program is not digitally signed (it is a hobby project; signing costs money). Antivirus software may occasionally raise a false alarm on unsigned single-file programs like this.
+3. Set your callsign with the **Radio** button (or from the command line: `digipan.exe -c HG0MV`).
 
-## Indítás
-1. Csomagold ki a zip-et egy mappába (pl. `C:\Radio\DigiPan`), majd indítsd a `digipan.exe`-t.
-2. Ha a Windows SmartScreen azt írja, hogy „A Windows megvédte a számítógépet": kattints a **További információ → Futtatás mégis** gombra. A program nincs digitálisan aláírva (ez egy hobbiprojekt, az aláírás pénzbe kerül). Víruskereső ritkán téves riasztást adhat az ilyen aláíratlan, egyfájlos programokra.
-3. A hívójelet a **Radio** gombbal adhatod meg (vagy parancssorból: `digipan.exe -c HG0MV`).
+## Audio
+1. **Windows Settings → Privacy & security → Microphone**: turn on *Let desktop apps access your microphone*. If this is off, the program only receives silence (the waterfall stays empty)! The radio's USB sound card is a microphone to Windows.
+2. Click the **Audio input** field in the top row and select the radio's audio input, e.g. `Microphone (USB Audio CODEC)`.
+3. **When transmitting**, the program automatically plays to the matching output: for the input `Microphone (USB Audio CODEC)` the output is `Speakers (USB Audio CODEC)` (paired by the name in parentheses). If it would go to the wrong output, set it in the config file: `txdevice=USB Audio CODEC` (part of the output device's name).
+4. **Audio level**: Windows sound settings → the radio's sound card (output) → volume; set it so that the radio's **ALC** meter does not move (overdrive = splatter). It is worth turning off "Audio enhancements" in the device properties.
+5. The program requests 8000 Hz mono audio; Windows converts it to the sound card's own sample rate.
 
-## Hang
-1. **Windows beállítások → Adatvédelem és biztonság → Mikrofon**: kapcsold be, hogy *az asztali alkalmazások hozzáférhetnek a mikrofonhoz*. Ha ez ki van kapcsolva, a program csak csendet kap (a vízesés üres marad)! A rádió USB hangkártyája a Windowsnak mikrofon.
-2. A program felső sorában kattints az **Audio input** mezőre, és válaszd ki a rádió hangbemenetét, pl. `Microphone (USB Audio CODEC)`.
-3. **Adáskor** a program automatikusan a hozzá tartozó kimenetre játszik: a `Microphone (USB Audio CODEC)` bemenethez a `Speakers (USB Audio CODEC)` kimenet tartozik (a zárójeles név alapján párosít). Ha rossz kimenetre menne, add meg a konfigfájlban: `txdevice=USB Audio CODEC` (a kimeneti eszköz nevének egy részlete).
-4. **Hangszint**: Windows hangbeállítások → a rádió hangkártyája (kimenet) → hangerő; úgy állítsd, hogy a rádió **ALC** kijelzője ne mozduljon (túlvezérlés = sávszennyezés). Érdemes kikapcsolni a „Hanghatások / Audio enhancements" funkciót az eszköz tulajdonságaiban.
-5. A program 8000 Hz-es mono hangot kér; a Windows a hangkártya saját mintavételére átkonvertálja.
-
-## Rádióvezérlés (CAT/PTT) – pl. Yaesu FT-891
-1. Csatlakoztasd a rádiót USB-vel. A Windows általában magától telepíti a soros portot (Silicon Labs CP210x). Az **Eszközkezelő → Portok (COM és LPT)** alatt látod a portszámot, pl. `COM5`.
-2. A programban **Radio**: PTT = *CAT (Hamlib rigctld)*; a modell mezőbe gépeld, hogy `891`, válaszd ki a **Yaesu FT-891**-et (a Hamlib-ben 1036); **Port**: pl. `COM5` (a *Next* gomb a talált portokat lépteti); **Baud**: egyezzen a rádió menüjével (FT-891: `05-06 CAT RATE`, gyári 4800, gyorsabb pl. 38400). Nyomd meg az **Apply** gombot. Siker esetén kiírja: „CAT OK, 14.0700 MHz".
-3. Ha a Windows tűzfal rákérdez a `rigctld.exe`-re: csak a saját gépeden belül (127.0.0.1) kommunikál, engedélyezheted vagy elutasíthatod, mindkét esetben működik.
-4. Adás: **TX** gomb vagy F1…F8 makró, **Esc** = azonnali leállítás. Az első próbát műantennán végezd!
+## Rig control (CAT/PTT) – e.g. Yaesu FT-891
+1. Connect the rig by USB. Windows usually installs the serial port by itself (Silicon Labs CP210x). In **Device Manager → Ports (COM & LPT)** you can see the port number, e.g. `COM5`.
+2. In the program, **Radio**: PTT = *CAT (Hamlib rigctld)*; type `891` in the model field and select **Yaesu FT-891** (1036 in Hamlib); **Port**: e.g. `COM5` (the *Next* button steps through the ports found); **Baud**: must match the rig's menu (FT-891: `05-06 CAT RATE`, default 4800, faster e.g. 38400). Press **Apply**. On success it reports: "CAT OK, 14.0700 MHz".
+3. If the Windows firewall asks about `rigctld.exe`: it only communicates within your own machine (127.0.0.1); you may allow or deny it, it works either way.
+4. Transmit: **TX** button or an F1…F8 macro, **Esc** = immediate stop. Do the first test into a dummy load!
 
 ## PSK Reporter
-Ugyanúgy működik, mint Linuxon (README.md). A „Who heard me" lekérdezéshez és a HamQTH hívójel-kereséshez a Windows 10/11 saját `curl.exe`-jét használja (`C:\Windows\System32\curl.exe`), külön telepíteni nem kell. A feltöltés (UDP) nem igényel semmit.
+Works the same as on Linux (README.md). For "Who heard me" and HamQTH callsign lookup it uses the built-in `curl.exe` of Windows 10/11 (`C:\Windows\System32\curl.exe`); nothing extra needs to be installed. Uploading (UDP) needs nothing.
 
-## Hol vannak a fájlok
-- Beállítások: `%APPDATA%\digipan\config` (szövegfájl, Jegyzettömbbel szerkeszthető)
-- ADIF napló: `%USERPROFILE%\digipan_log.adi` (vagy a `-l fájl` kapcsolóval megadott hely)
+## Where the files are
+- Settings: `%APPDATA%\digipan\config` (a text file, editable with Notepad)
+- ADIF log: `%USERPROFILE%\digipan_log.adi` (or the place given with the `-l file` option)
 
-## Hibaelhárítás
-| Tünet | Teendő |
+## Troubleshooting
+| Symptom | What to do |
 |---|---|
-| A vízesés üres, „Audio OK" látszik | Mikrofon-hozzáférés kikapcsolva (Hang 1. pont), vagy másik eszközt választottál |
-| „capture setup failed" / nincs hangeszköz | Másik program (pl. WSJT-X, fldigi) használja kizárólagosan az eszközt – zárd be, vagy kapcsold ki a kizárólagos módot (Hang tulajdonságai → Speciális) |
-| Adáskor nincs hang a rádióban | Rossz kimenet: `txdevice=` a konfigban; vagy a rendszer-hangerő nulla |
-| „rigctld.exe not found" | A `hamlib\bin` mappa a `digipan.exe` mellett legyen, vagy tedd a Hamlib `bin` mappáját a PATH-ba |
-| „rigctld failed: …" | Rossz COM-port / baud / modell, vagy másik program (pl. a rádió saját szoftvere) tartja nyitva a portot |
-| A betűk kicsik/elmosódottak | A Windows nagyításnál (125–150 %) a program képe a rendszerrel együtt nagyított; ez normális |
+| The waterfall is empty, "Audio OK" is shown | Microphone access is off (Audio, point 1), or you selected another device |
+| "capture setup failed" / no audio device | Another program (e.g. WSJT-X, fldigi) uses the device exclusively – close it, or turn off exclusive mode (sound device properties → Advanced) |
+| No audio into the radio when transmitting | Wrong output: set `txdevice=` in the config; or the system volume is zero |
+| "rigctld.exe not found" | The `hamlib\bin` folder must be next to `digipan.exe`, or add Hamlib's `bin` folder to PATH |
+| "rigctld failed: …" | Wrong COM port / baud / model, or another program (e.g. the radio's own software) holds the port open |
+| Text is small/blurry | With Windows scaling (125–150 %) the program's picture is scaled together with the system; this is normal |
 
-## Fordítás forrásból
-Linuxon (mingw-w64 vagy llvm-mingw): `sudo apt install mingw-w64 make` majd `make windows`.
-Windowson (MSYS2 MinGW64): `pacman -S mingw-w64-x86_64-gcc make`, majd `make windows WINCC=gcc WINDRES=windres`.
+## Building from source
+On Linux (mingw-w64 or llvm-mingw): `sudo apt install mingw-w64 make`, then `make windows`.
+On Windows (MSYS2 MinGW64): `pacman -S mingw-w64-x86_64-gcc make`, then `make windows WINCC=gcc WINDRES=windres`.
 
-## Állapot – őszintén
-A Windows-változat **valódi Windowson még nem volt tesztelve** hangkártyával és rádióval. Wine alatt, szimulált hanggal (fájlból/fájlba) igazoltan működik: indulás, ablak és kinézet, vízesés, BPSK31/PskDX vétel, Auto RX, adás (a kimenő hang visszadekódolva helyes), rigctld indítás/leállítás és PTT, modelllista a valódi Hamlib 4.6.5-ből, PSK Reporter UDP feltöltés. A **valódi hangkártya-kezelés (WinMM)** és a **soros port** az, amit a tesztelők első körben ellenőrizzenek – lásd TESTING.md.
-
----
-
-# English summary
-**What you get:** `digipan.exe` (single file, no install) and `hamlib\bin\` (Hamlib 4.6.5 Windows tools for CAT/PTT, found and started automatically). Needs Windows 10/11 64-bit.
-
-**Start:** unzip anywhere, run `digipan.exe`. SmartScreen: *More info → Run anyway* (the exe is not code-signed).
-
-**Audio:** allow *desktop apps to access the microphone* in Windows Settings → Privacy, otherwise only silence arrives. Pick the radio's sound card as *Audio input*. Transmit audio goes automatically to the output device with the same name in parentheses (e.g. `Speakers (USB Audio CODEC)`); override with `txdevice=<part of the output name>` in the config file. Set the output volume so the radio's ALC does not move.
-
-**CAT:** *Radio* → PTT = CAT, type `891`, pick Yaesu FT-891, port `COMx` (see Device Manager), baud as in the radio menu, *Apply*.
-
-**Files:** config `%APPDATA%\digipan\config`, log `%USERPROFILE%\digipan_log.adi`.
-
-**Build:** `make windows` (mingw-w64 / llvm-mingw on Linux, or MSYS2 MinGW64: `make windows WINCC=gcc WINDRES=windres`).
-
-**Status:** verified under Wine with simulated audio (file in/out), mock and real Hamlib tools, and a local PSK Reporter listener; **not yet tested on real Windows with a sound card and radio** – testers please check audio (WinMM) and the serial port first.
+## Status – honestly
+The Windows version has **not yet been tested on real Windows** with a sound card and a radio. Under Wine with simulated audio (from/to a file) it is verified to work: startup, window and appearance, waterfall, BPSK31/PskDX reception, Auto RX, transmission (the outgoing audio decodes back correctly), rigctld start/stop and PTT, the model list from the real Hamlib 4.6.5, PSK Reporter UDP upload. The **real sound card handling (WinMM)** and the **serial port** are what testers should check first – see TESTING.md.
 
 ## Hamlib
 The `hamlib` folder contains an unmodified copy of Hamlib 4.6.5 for Windows (LGPL/GPL, see the license files there). Source code and newer versions: https://hamlib.github.io/ and https://github.com/Hamlib/Hamlib
