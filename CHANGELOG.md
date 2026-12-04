@@ -10,6 +10,7 @@
 - The Radio, Macros, Log list and Lookup windows repaint only their own rectangle (buffered, no flicker); the waterfall is no longer redrawn on every key press.
 - Windows: Home, End and Delete keys; the Windows exe now includes the lookup module.
 - Removed the unused menu text from the header. ADIF `PROGRAMVERSION` and the window title show the real version.
+- The whole main window is now drawn off-screen and copied in one step, so full redraws (e.g. after pressing a macro button) no longer flicker.
 
 ## 0.2 (test release)
 - First public test release: BPSK31 and PskDX, CAT PTT through Hamlib, macros, ADIF log, PSK Reporter, Windows port.
