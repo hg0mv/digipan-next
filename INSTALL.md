@@ -27,15 +27,17 @@ A beállítások a `~/.config/digipan/config` fájlba mentődnek.
 ## 4. Hang beállítása
 1. Felül az **Audio input** mezőre kattintva válaszd ki a rádió hangkártyáját (pl. USB Audio CODEC, Digirig, SignaLink).
 2. A program 8000 Hz-es hangot vár. Ha a listában `plughw:...` eszköz van, azt válaszd – az átkonvertálja a mintavételt.
-3. Adás: a program a kiválasztott eszközre játssza a hangot. Hangerőt a rendszer keverőjével (`alsamixer`) állítsd úgy, hogy a rádió **ALC** kijelzője ne mozduljon. Túlvezérlés = sávszennyezés.
+3. Adás: alapból ugyanarra a hangkártyára megy a hang, mint amiről a vétel jön (**Same as input**). Ha másik kimenet kell, az *Audio input* menü jobb oldali, **OUTPUT (TX)** oszlopában válaszd ki; ilyenkor a gomb alatt „TX out: …” látszik. A **Refresh** gomb újraolvassa a hangkártyák listáját. Hangerőt a rendszer keverőjével (`alsamixer`) állítsd úgy, hogy a rádió **ALC** kijelzője ne mozduljon. Túlvezérlés = sávszennyezés.
 4. A rádión: USB (vagy DATA-USB) üzemmód, a hangfeldolgozás (kompresszor, EQ) kikapcsolva.
 
 ## 5. Rádióvezérlés (CAT / PTT)
 1. Kattints a **Radio** gombra.
-2. Írd be a hívójeledet, a PTT legyen **CAT (Hamlib rigctld)**.
+2. Írd be a hívójeledet, a **CAT** legyen **On** (ez kell a frekvenciához).
 3. A listában keresd meg a rádiótípust (gépeléssel szűr, pl. „ft-891"), válaszd ki.
-4. Port: a rádió soros portja (pl. `/dev/ttyUSB0`, a **Next** gombbal lépkedhetsz), Baud: a rádió CAT sebessége (FT-891 gyárilag 4800, a menüben állítható).
-5. **Apply**: a program elindítja a rigctld-t, és kiírja, hogy a rádió válaszol-e.
+4. Port: a rádió soros portja (pl. `/dev/ttyUSB0`, a **Next** gombbal lépkedhetsz). Baud: **Default** esetén a Hamlib a rádió saját sebességét használja; ha megadsz egy számot, annak egyeznie kell a rádió CAT RATE menüjével.
+5. **PTT**: mivel kapcsoljon adásba a rádió – **VOX**, **CAT** (paranccsal), **RTS** vagy **DTR** (a soros port vonalával; ez CAT nélkül is megy, ilyenkor a program maga nyitja meg a portot).
+6. **Keep on: DTR +V / RTS +V**: ha a CAT-illesztő a DTR- vagy RTS-vonalról kapja a tápot, kapcsold be.
+7. **Apply**: a program a háttérben elindítja a rigctld-t, és kiírja, hogy a rádió válaszol-e. **Test PTT (1 s)**: egy másodpercre adásba kapcsol.
 
 Ha a port „Permission denied":
 ```
@@ -55,7 +57,8 @@ CAT nélkül is használható: a PTT-t VOX-szal vagy kézzel oldd meg.
 | `X11/Xlib.h: No such file` | `sudo apt install libx11-dev` |
 | „Device runs at ... Hz, need 8000" | válassz `plughw:` eszközt |
 | „No model list: rigctl not found" | `sudo apt install libhamlib-utils` |
-| „PTT FAILED" | rossz port/baud/rádiótípus, vagy a rádió CAT menüje nincs beállítva |
+| „PTT FAILED" | rossz port/baud/rádiótípus, vagy a rádió CAT menüje nincs beállítva; próbáld a **Test PTT** gombbal |
+| A rádió nem válaszol, pedig minden jónak tűnik | a CAT-illesztő a DTR-ről kap tápot: **Keep on: DTR +V**; Baud: **Default** vagy a rádió menüjében beállított érték |
 | Nincs vétel | hangbemenet kiválasztva? `alsamixer`-ben a felvételi szint? |
 | Wayland alatt furcsa megjelenés | jelentkezz be „Ubuntu on Xorg" munkamenettel |
 

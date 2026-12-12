@@ -13,13 +13,15 @@
 ## Audio
 1. **Windows Settings → Privacy & security → Microphone**: turn on *Let desktop apps access your microphone*. If this is off, the program only receives silence (the waterfall stays empty)! The radio's USB sound card is a microphone to Windows.
 2. Click the **Audio input** field in the top row and select the radio's audio input, e.g. `Microphone (USB Audio CODEC)`.
-3. **When transmitting**, the program automatically plays to the matching output: for the input `Microphone (USB Audio CODEC)` the output is `Speakers (USB Audio CODEC)` (paired by the name in parentheses). If it would go to the wrong output, set it in the config file: `txdevice=USB Audio CODEC` (part of the output device's name).
+3. **When transmitting**, by default (**Same as input**) the program plays to the matching output: for the input `Microphone (USB Audio CODEC)` the output is `Speakers (USB Audio CODEC)` (paired by the name in parentheses). To use another output, choose it in the **OUTPUT (TX)** column of the *Audio input* menu (exact device name; "TX out: …" appears under the button). The old config key `txdevice=` still works when *Same as input* is selected.
 4. **Audio level**: Windows sound settings → the radio's sound card (output) → volume; set it so that the radio's **ALC** meter does not move (overdrive = splatter). It is worth turning off "Audio enhancements" in the device properties.
 5. The program requests 8000 Hz mono audio; Windows converts it to the sound card's own sample rate.
 
 ## Rig control (CAT/PTT) – e.g. Yaesu FT-891
 1. Connect the rig by USB. Windows usually installs the serial port by itself (Silicon Labs CP210x). In **Device Manager → Ports (COM & LPT)** you can see the port number, e.g. `COM5`.
-2. In the program, **Radio**: PTT = *CAT (Hamlib rigctld)*; type `891` in the model field and select **Yaesu FT-891** (1036 in Hamlib); **Port**: e.g. `COM5` (the *Next* button steps through the ports found); **Baud**: must match the rig's menu (FT-891: `05-06 CAT RATE`, default 4800, faster e.g. 38400). Press **Apply**. On success it reports: "CAT OK, 14.0700 MHz".
+2. In the program, **Radio**: CAT = *On*; type `891` in the model field and select **Yaesu FT-891** (1036 in Hamlib); **Port**: e.g. `COM5` (the *Next* button steps through the ports found); **Baud**: *Default* lets Hamlib use the rig's own rate, a number must match the rig's menu (FT-891: `05-06 CAT RATE`, default 4800, faster e.g. 38400); **PTT**: *CAT*. Press **Apply**. On success it reports: "CAT OK, 14.0700 MHz". **Test PTT (1 s)** keys the rig for one second.
+   - PTT can also be the **RTS** or **DTR** line of the serial port: with CAT On Hamlib switches it, with CAT Off the program opens the COM port itself (e.g. a simple PTT interface without CAT).
+   - **Keep on: DTR +V / RTS +V** for CAT interfaces that take their power from DTR/RTS (e.g. FT-857 with such a modem: model 1022, COM11, baud 9600, CAT On, PTT RTS, Keep on DTR +V).
 3. If the Windows firewall asks about `rigctld.exe`: it only communicates within your own machine (127.0.0.1); you may allow or deny it, it works either way.
 4. Transmit: **TX** button or an F1…F8 macro, **Esc** = immediate stop. Do the first test into a dummy load!
 

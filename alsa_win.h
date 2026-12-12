@@ -34,4 +34,8 @@ int snd_pcm_drain(snd_pcm_t *pcm);
 /* Windows-only helpers: list of capture devices (names as Windows shows them, max 31 chars) */
 int aw_input_count(void);
 const char *aw_input_name(int i);
+/* playback devices; open one for playback by the name "out:<name>" (exact match, fails if it is not connected) */
+int aw_output_count(void);
+const char *aw_output_name(int i);
+void aw_rescan(void);   /* read the device lists again (USB sound card plugged in or out) */
 #endif

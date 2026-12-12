@@ -115,3 +115,28 @@ int wp_list_com(char names[][96], int max) {
     }
     return k;
 }
+/* Serial port used only for PTT (no CAT): the PTT line goes low at once (opening the port can raise it), lines asked
+   for are held high (+V). Line 0 = RTS, 1 = DTR. */
+void *wp_com_open(const char *port, int ptt_line, int force_dtr, int force_rts, unsigned long *err) {
+    char p[128];
+    if (!strncmp(port, "\\\\.\\", 4)) snprintf(p, sizeof p, "%s", port); else snprintf(p, sizeof p, "\\\\.\\%s", port);
+    HANDLE h = CreateFileA(p, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) { if (err) *err = GetLastError(); return NULL; }
+    EscapeCommFunction(h, ptt_line ? CLRDTR : CLRRTS);
+    DCB d; memset(&d, 0, sizeof d); d.DCBlength = sizeof d;
+    if (GetCommState(h, &d)) {
+        d.fOutxCtsFlow = FALSE; d.fOutxDsrFlow = FALSE; d.fDsrSensitivity = FALSE;
+        if (ptt_line == 1) d.fDtrControl = DTR_CONTROL_DISABLE; else if (force_dtr) d.fDtrControl = DTR_CONTROL_ENABLE;
+        if (ptt_line == 0) d.fRtsControl = RTS_CONTROL_DISABLE; else if (force_rts) d.fRtsControl = RTS_CONTROL_ENABLE;
+        SetCommState(h, &d);
+    }
+    EscapeCommFunction(h, ptt_line ? CLRDTR : CLRRTS);
+    if (force_dtr && ptt_line != 1) EscapeCommFunction(h, SETDTR);
+    if (force_rts && ptt_line != 0) EscapeCommFunction(h, SETRTS);
+    return h;
+}
+int wp_com_line(void *h, int line, int on) {
+    if (!h) return -1;
+    return EscapeCommFunction((HANDLE)h, line ? (on ? SETDTR : CLRDTR) : (on ? SETRTS : CLRRTS)) ? 0 : -1;
+}
+void wp_com_close(void *h) { if (h) CloseHandle((HANDLE)h); }

@@ -57,9 +57,37 @@ static int paren_text(const char *s, char *out, size_t n) {
     const char *a = strrchr(s, '('); if (!a) return 0;
     a++; size_t l = strcspn(a, ")"); if (l >= n) l = n - 1; memcpy(out, a, l); out[l] = 0; return l > 0;
 }
+/* Playback devices, listed like the inputs ("#2" for a repeated name). */
+static int g_nout = -1; static char g_out[40][48];
+static void scan_outputs(void) {
+    if (g_nout >= 0) return;
+    int n = (int)waveOutGetNumDevs(); if (n > 38) n = 38;
+    g_nout = 0;
+    for (int i = 0; i < n; i++) {
+        WAVEOUTCAPSA c; if (waveOutGetDevCapsA((UINT)i, &c, sizeof c) != MMSYSERR_NOERROR) continue;
+        char nm[48]; snprintf(nm, sizeof nm, "%.40s", c.szPname);
+        int dup = 0; for (int k = 0; k < g_nout; k++) if (!strncmp(g_out[k], nm, strlen(nm)) && (g_out[k][strlen(nm)] == 0 || g_out[k][strlen(nm)] == '#' )) dup++;
+        if (dup) snprintf(g_out[g_nout], sizeof g_out[0], "%.36s #%d", nm, dup + 1); else snprintf(g_out[g_nout], sizeof g_out[0], "%s", nm);
+        g_nout++;
+    }
+}
+int aw_output_count(void) { scan_outputs(); return g_nout; }
+const char *aw_output_name(int i) { scan_outputs(); return (i >= 0 && i < g_nout) ? g_out[i] : ""; }
+void aw_rescan(void) { g_nin = -1; g_nout = -1; }
+/* name "out:<listed output name>": exactly that output, -3 if it is not connected now.
+   Any other name is an input name: the output that belongs to it (DIGIPAN_TX_DEVICE, then the name in parentheses). */
 static int output_devid(const char *in_name) {
-    const char *ov = getenv("DIGIPAN_TX_DEVICE");
     int n = (int)waveOutGetNumDevs();
+    if (in_name && !strncmp(in_name, "out:", 4)) {
+        scan_outputs();
+        for (int i = 0, k = 0; i < n && k < g_nout; i++) {
+            WAVEOUTCAPSA c; if (waveOutGetDevCapsA((UINT)i, &c, sizeof c) != MMSYSERR_NOERROR) continue;
+            if (!strcmp(g_out[k], in_name + 4)) return i;
+            k++;
+        }
+        return -3;                                   /* not -1: that is WAVE_MAPPER */
+    }
+    const char *ov = getenv("DIGIPAN_TX_DEVICE");
     if (ov && *ov) {
         for (int i = 0; i < n; i++) { WAVEOUTCAPSA c; if (waveOutGetDevCapsA((UINT)i, &c, sizeof c) == MMSYSERR_NOERROR && strstr(c.szPname, ov)) return i; }
     }
@@ -88,6 +116,7 @@ int snd_pcm_open(snd_pcm_t **pp, const char *name, snd_pcm_stream_t stream, int 
         if (!p->raw) { CloseHandle(p->ev); free(p); return -ENOENT; }
         p->dev = -2;
     } else p->dev = stream == SND_PCM_STREAM_CAPTURE ? input_devid(p->name) : output_devid(p->name);
+    if (p->dev == -3) { CloseHandle(p->ev); free(p); return -ENXIO; }       /* the chosen output is not connected */
     if (!p->raw) {
         UINT n = stream == SND_PCM_STREAM_CAPTURE ? waveInGetNumDevs() : waveOutGetNumDevs();
         if (n == 0) { CloseHandle(p->ev); free(p); return -ENODEV; }
@@ -106,6 +135,7 @@ int snd_pcm_hw_params_set_buffer_size_near(snd_pcm_t *p, snd_pcm_hw_params_t *h,
 const char *snd_strerror(int e) {
     switch (-e) {
     case ENODEV: return "no sound device found";
+    case ENXIO: return "output not connected";
     case ENOENT: return "test file not found";
     case EIO: return "sound device error (is another program using it?)";
     case EPIPE: return "sound buffer underrun";

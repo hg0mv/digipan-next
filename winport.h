@@ -24,6 +24,11 @@ const char *wp_home(void);
 /* serial ports that exist right now: "COM3", ... */
 int wp_list_com(char names[][96], int max);
 void wp_net_init(void);
+/* serial port for PTT only: line 0 = RTS, 1 = DTR. The PTT line is low after opening; force_dtr/force_rts hold that line
+   high (+V), never the PTT line. NULL on error (errcode = GetLastError()). */
+void *wp_com_open(const char *port, int ptt_line, int force_dtr, int force_rts, unsigned long *errcode);
+int wp_com_line(void *h, int line, int on);   /* 0 = ok */
+void wp_com_close(void *h);
 #ifdef __cplusplus
 }
 #endif
