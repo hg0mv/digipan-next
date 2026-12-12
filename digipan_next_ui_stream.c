@@ -77,6 +77,8 @@
 #include <sys/wait.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/ioctl.h>
+#include <termios.h>
 #include <glob.h>
 #include <strings.h>
 #endif
@@ -129,9 +131,14 @@ static int spectrum_valid=0;
 static Pixmap spectrum_pixmap=0;
 static int spectrum_pix_w=0, spectrum_pix_h=0;
 static int spectrum_screen_x=48, spectrum_screen_y=112;
-static char audio_devices[32][128];
+static char audio_devices[32][128];             /* device names to open */
+static char audio_labels[32][128];              /* what the menu shows for them */
 static int audio_device_count=0;
 static int audio_device_selected=0;
+/* TX output, chosen separately from the input. cfg_audio_out "" = the same sound card as the input (as before). */
+static char audio_out_devices[32][128], audio_out_labels[32][128];
+static int audio_out_count=0;
+static char cfg_audio_out[128]="";
 
 /* operating mode: 0 BPSK31, 1 PskDX (15.6 Bd), 2 PskDX-deep (7.8 Bd) */
 static atomic_int rx_mode=0;
@@ -262,7 +269,9 @@ static snd_pcm_t *tx_pcm=NULL;
 static pthread_mutex_t tx_msg_mutex=PTHREAD_MUTEX_INITIALIZER;
 static char tx_msg[128]="";
 static char rig_host[64]="127.0.0.1";
-static int rig_port=4532, rig_enabled=0, rig_fd=-1;
+static int rig_port=4532, rig_fd=-1;
+static atomic_int rig_enabled=0;   /* rigctld link is up: frequency can be read */
+static atomic_int ptt_route=0;     /* set by Apply: 0 none (VOX), 1 rigctld "T 1/T 0", 2 our own serial port line */
 static pthread_mutex_t rig_mutex=PTHREAD_MUTEX_INITIALIZER;
 static char my_call[24]="";
 static char tx_hist[1024];       /* typed characters accepted by the encoder (ring) */
@@ -358,10 +367,69 @@ static int rig_cmd(const char *cmd) {
     if(n<0) return -1;
     return strstr(buf,"RPRT 0")?0:-2;
 }
-static int rig_ptt(int on) { return rig_enabled?rig_cmd(on?"T 1\n":"T 0\n"):0; }
+/* ---- PTT on our own serial port (PTT = RTS/DTR with CAT off; FreeDV: "Use Serial Port PTT") ----
+   The line is high (+V) while transmitting. Line 0 = RTS, 1 = DTR. */
+static pthread_mutex_t ser_mutex=PTHREAD_MUTEX_INITIALIZER;
+static int ser_line=0;
+#ifdef _WIN32
+static void *ser_h=NULL;
+#else
+static int ser_fd=-1;
+#endif
+static int ser_set_nl(int ln,int on) {               /* caller holds ser_mutex */
+#ifdef _WIN32
+    return ser_h?wp_com_line(ser_h,ln,on):-1;
+#else
+    if(ser_fd<0) return -1;
+    int bit=ln?TIOCM_DTR:TIOCM_RTS;
+    return ioctl(ser_fd,on?TIOCMBIS:TIOCMBIC,&bit)==0?0:-1;
+#endif
+}
+static int ser_ptt(int on) { pthread_mutex_lock(&ser_mutex); int r=ser_set_nl(ser_line,on); pthread_mutex_unlock(&ser_mutex); return r; }
+static void ser_close(void) {
+    pthread_mutex_lock(&ser_mutex);
+#ifdef _WIN32
+    if(ser_h) { ser_set_nl(ser_line,0); wp_com_close(ser_h); ser_h=NULL; }
+#else
+    if(ser_fd>=0) { ser_set_nl(ser_line,0); close(ser_fd); ser_fd=-1; }
+#endif
+    pthread_mutex_unlock(&ser_mutex);
+}
+/* Opens the port for PTT only. The PTT line goes low at once (opening can raise it); "Keep on" lines are held at +V. */
+static int ser_open(const char *port,int ln,int fdtr,int frts,char *err,size_t en) {
+    ser_close();
+    pthread_mutex_lock(&ser_mutex);
+    ser_line=ln;
+#ifdef _WIN32
+    unsigned long ec=0;
+    ser_h=wp_com_open(port,ln,fdtr,frts,&ec);
+    if(!ser_h) { pthread_mutex_unlock(&ser_mutex); snprintf(err,en,"cannot open %s (Windows error %lu)",port,ec); return -1; }
+#else
+    ser_fd=open(port,O_RDWR|O_NOCTTY|O_NONBLOCK);
+    if(ser_fd<0) { int e=errno; pthread_mutex_unlock(&ser_mutex); snprintf(err,en,"cannot open %s: %s",port,strerror(e)); return -1; }
+    int r=ser_set_nl(ln,0);
+    if(fdtr&&ln!=1&&r==0) r=ser_set_nl(1,1);
+    if(frts&&ln!=0&&r==0) r=ser_set_nl(0,1);
+    if(r!=0) { int e=errno; close(ser_fd); ser_fd=-1; pthread_mutex_unlock(&ser_mutex); snprintf(err,en,"%s: cannot switch RTS/DTR: %s",port,strerror(e)); return -1; }
+#endif
+    pthread_mutex_unlock(&ser_mutex);
+    return 0;
+}
+static int rig_ptt(int on) {
+    int r=atomic_load(&ptt_route);
+    if(r==1) return rig_cmd(on?"T 1\n":"T 0\n");
+    if(r==2) return ser_ptt(on);
+    return 0;                                          /* VOX */
+}
 
 static int tx_open(void) {
     const char *dev=audio_devices[audio_device_selected][0]?audio_devices[audio_device_selected]:"default";
+#ifdef _WIN32
+    char outname[140];
+    if(cfg_audio_out[0]) { snprintf(outname,sizeof outname,"out:%s",cfg_audio_out); dev=outname; }   /* alsa_win: exactly this output */
+#else
+    if(cfg_audio_out[0]) dev=cfg_audio_out;
+#endif
     snd_pcm_t *p=NULL;
     int rc=snd_pcm_open(&p,dev,SND_PCM_STREAM_PLAYBACK,0);
     if(rc<0) { char m[128]; snprintf(m,sizeof m,"TX: playback open failed: %.80s",snd_strerror(rc)); tx_set_msg(m); return -1; }
@@ -425,7 +493,7 @@ static void tx_session(void) {
     if(tx_open()<0) { atomic_store(&tx_req,0); atomic_store(&tx_state,0); return; }
     tx_set_msg("TX: PTT on");
     if(rig_ptt(1)!=0) {
-        tx_set_msg("TX: PTT FAILED - is rigctld running?");
+        tx_set_msg(atomic_load(&ptt_route)==2?"TX: PTT FAILED - serial port error (Radio: Apply)":"TX: PTT FAILED - is rigctld running?");
         rig_ptt(0);
         snd_pcm_drop(tx_pcm); snd_pcm_close(tx_pcm); tx_pcm=NULL;
         atomic_store(&tx_req,0); atomic_store(&tx_state,0);
@@ -480,8 +548,10 @@ static void *tx_worker(void *unused) {
     }
     return NULL;
 }
+static atomic_int rig_busy=0;    /* Apply / Test PTT runs in the background */
 static void tx_toggle(void) {
     if(atomic_load(&tx_req)) atomic_store(&tx_req,0);                 /* graceful: finish queued text */
+    else if(atomic_load(&rig_busy)) tx_set_msg("TX: wait - the radio settings are being applied");
     else if(atomic_load(&tx_state)==0) { tx_set_msg(""); atomic_store(&tx_req,1); }
 }
 static void tx_abort_now(void) { atomic_store(&tx_abort,1); atomic_store(&tx_req,0); }
@@ -493,7 +563,11 @@ static RigModel *rig_models=NULL;
 static int rig_nmodels=0, rig_models_loaded=0;
 static int *rig_vis=NULL, rig_nvis=0, rig_scroll=0;
 static char rig_filter[48]="";
-static int cfg_model=0, cfg_baud=9600, cfg_cat=0;
+/* cfg_cat: CAT through Hamlib rigctld (frequency) on/off. cfg_ptt: what keys the radio, 0 VOX, 1 CAT, 2 RTS, 3 DTR.
+   cfg_baud 0 = Default: no -s, Hamlib uses the rig's own maximum. cfg_force_dtr/rts: hold the line at +V
+   (e.g. a CAT interface powered from DTR). */
+static int cfg_model=0, cfg_baud=0, cfg_cat=0, cfg_ptt=0, cfg_force_dtr=0, cfg_force_rts=0;
+static const char *const ptt_names[4]={"VOX","CAT","RTS","DTR"};
 #ifdef _WIN32
 static char cfg_port[96]="COM3";
 #else
@@ -512,7 +586,8 @@ static char rig_ports[16][96]; static int rig_nports=0;
 static pid_t rigd_pid=-1;
 #endif
 static int rig_dlg=0, rig_focus=1, cli_rig=0;
-static const int rig_bauds[]={4800,9600,19200,38400,57600,115200};
+static const int rig_bauds[]={0,4800,9600,19200,38400,57600,115200};
+#define NBAUDS 7
 #define NMAC 8
 static char mac_label[NMAC][16], mac_text[NMAC][220], mac_name[24]="", mac_qth[32]="", his_call[24]="";
 static int mac_dlg=0, mac_sel=0, mac_focus=1;
@@ -558,7 +633,7 @@ static void set_rx_mode(int m) {
 static void rig_cfg_save(void) {
     char p[400]; rig_cfg_path(p,sizeof p,1);
     FILE *f=fopen(p,"w"); if(!f) return;
-    fprintf(f,"call=%s\nmodel=%d\nname=%s\nport=%s\nbaud=%d\ncat=%d\nmyname=%s\nmyqth=%s\nautotx=%d\nmode=%d\nautoscan=%d\npskr=%d\npskrtest=%d\nlocator=%s\nantenna=%s\npskrcontact=%s\npskrdial=%s\nhqauto=%d\nhqu=%s\nhqp=%s\npalette=%d\n",my_call,cfg_model,cfg_model_name,cfg_port,cfg_baud,cfg_cat,mac_name,mac_qth,atomic_load(&tx_auto),atomic_load(&rx_mode),atomic_load(&auto_scan),pskr_on,pskr_test,my_loc,my_ant,pk_contact,pk_dial,hq_auto,hq_user,hq_pass,wf_pal_idx);
+    fprintf(f,"call=%s\nmodel=%d\nname=%s\nport=%s\nbaud=%d\ncat=%d\nmyname=%s\nmyqth=%s\nautotx=%d\nmode=%d\nautoscan=%d\npskr=%d\npskrtest=%d\nlocator=%s\nantenna=%s\npskrcontact=%s\npskrdial=%s\nhqauto=%d\nhqu=%s\nhqp=%s\npalette=%d\nptt=%d\nforce_dtr=%d\nforce_rts=%d\naudio_out=%s\n",my_call,cfg_model,cfg_model_name,cfg_port,cfg_baud,cfg_cat,mac_name,mac_qth,atomic_load(&tx_auto),atomic_load(&rx_mode),atomic_load(&auto_scan),pskr_on,pskr_test,my_loc,my_ant,pk_contact,pk_dial,hq_auto,hq_user,hq_pass,wf_pal_idx,cfg_ptt,cfg_force_dtr,cfg_force_rts,cfg_audio_out);
 #ifdef _WIN32
     if(tx_dev[0]) fprintf(f,"txdevice=%s\n",tx_dev);
 #endif
@@ -573,7 +648,7 @@ static void rig_cfg_load(void) {
     mac_defaults();
     char p[400]; rig_cfg_path(p,sizeof p,0);
     FILE *f=fopen(p,"r"); if(!f) return;
-    char l[256];
+    char l[256]; int ptt_seen=0;
     while(fgets(l,sizeof l,f)) {
         char *nl=strpbrk(l,"\r\n"); if(nl) *nl=0;
         char *eq=strchr(l,'='); if(!eq) continue;
@@ -582,8 +657,12 @@ static void rig_cfg_load(void) {
         else if(!strcmp(k,"model")) cfg_model=atoi(v);
         else if(!strcmp(k,"name")) snprintf(cfg_model_name,sizeof cfg_model_name,"%.60s",v);
         else if(!strcmp(k,"port")) snprintf(cfg_port,sizeof cfg_port,"%.90s",v);
-        else if(!strcmp(k,"baud")) { cfg_baud=atoi(v); if(cfg_baud<300||cfg_baud>4000000) cfg_baud=9600; }
+        else if(!strcmp(k,"baud")) { cfg_baud=atoi(v); if(cfg_baud!=0&&(cfg_baud<300||cfg_baud>4000000)) cfg_baud=9600; }
         else if(!strcmp(k,"cat")) cfg_cat=atoi(v)?1:0;
+        else if(!strcmp(k,"ptt")) { int t=atoi(v); cfg_ptt=(t>=0&&t<=3)?t:0; ptt_seen=1; }
+        else if(!strcmp(k,"force_dtr")) cfg_force_dtr=atoi(v)?1:0;
+        else if(!strcmp(k,"force_rts")) cfg_force_rts=atoi(v)?1:0;
+        else if(!strcmp(k,"audio_out")) snprintf(cfg_audio_out,sizeof cfg_audio_out,"%.120s",v);
         else if(!strcmp(k,"autotx")) atomic_store(&tx_auto,atoi(v)?1:0);
         else if(!strcmp(k,"autoscan")) atomic_store(&auto_scan,atoi(v)?1:0);
         else if(!strcmp(k,"pskr")) pskr_on=atoi(v)?1:0;
@@ -606,6 +685,7 @@ static void rig_cfg_load(void) {
         else if(!strncmp(k,"mactext",7)&&atoi(k+7)>=1&&atoi(k+7)<=NMAC) snprintf(mac_text[atoi(k+7)-1],sizeof mac_text[0],"%.210s",v);
     }
     fclose(f);
+    if(!ptt_seen) cfg_ptt=cfg_cat?1:0;               /* config of 0.5 and older: cat=1 meant PTT through CAT */
 }
 static void trim_copy(char *dst,size_t n,const char *s,size_t len) {
     while(len>0&&(*s==' ')) { s++; len--; }
@@ -679,16 +759,37 @@ static void rig_scan_ports(void) {
 }
 
 #endif
+/* Settings for one Apply, copied in the UI thread: the background thread never reads the dialog's live values. */
+typedef struct { int model, baud, cat, ptt, fdtr, frts; char port[96], name[80]; } RigCfg;
+static RigCfg rig_cur;                 /* what was applied last (Test PTT applies first if the dialog differs) */
+static atomic_int rig_gen=0;           /* bumped when rig_status changes in the background: the UI redraws */
+static void rig_note(void) { atomic_fetch_add(&rig_gen,1); }
+/* rigctld options: -s only for a set baud (Default: Hamlib uses the rig's maximum), -P RTS|DTR keys that line on the CAT
+   port itself (FreeDV: "PTT uses"), -C holds DTR/RTS at +V (never the PTT line, Hamlib refuses that). */
+static int rigd_args(const RigCfg *r,char a[][100],int max) {
+    int n=0;
+#define RA(...) do { if(n<max) snprintf(a[n++],100,__VA_ARGS__); } while(0)
+    RA("-m"); RA("%d",r->model); RA("-r"); RA("%s",r->port);
+    if(r->baud>0) { RA("-s"); RA("%d",r->baud); }
+    if(r->ptt==2) { RA("-P"); RA("RTS"); } else if(r->ptt==3) { RA("-P"); RA("DTR"); }
+    { int d=r->fdtr&&r->ptt!=3, t=r->frts&&r->ptt!=2;
+      if(d||t) { RA("-C"); RA("%s%s%s",d?"dtr_state=ON":"",d&&t?",":"",t?"rts_state=ON":""); } }
+    RA("-t"); RA("%d",RIG_INT_PORT); RA("-T"); RA("127.0.0.1");
+#undef RA
+    return n;
+}
 #ifdef _WIN32
 static void *rigd_proc=NULL;
 static void *rigd_drain(void *fp) { char b[256]; while(fgets(b,sizeof b,(FILE*)fp)) {} fclose((FILE*)fp); return NULL; }   /* keep the child's stderr pipe empty */
 static void rigd_stop(void) { rig_close(); if(rigd_proc) { wp_kill(rigd_proc); rigd_proc=NULL; } }
 /* Start rigctld.exe (Hamlib for Windows) as a hidden child and wait until it listens. 0 = ok, else message in rig_status. */
-static int rigd_start(void) {
+static int rigd_start(const RigCfg *r) {
     char exe[300]; const char *ov=getenv("DIGIPAN_RIGCTLD");
     if(ov&&*ov) snprintf(exe,sizeof exe,"%s",ov);
     else if(!wp_find_exe("rigctld",exe,sizeof exe)) { snprintf(rig_status,sizeof rig_status,"Rig: rigctld.exe not found - copy Hamlib's bin folder next to digipan.exe (see WINDOWS.md)"); return -1; }
-    char cmd[700]; snprintf(cmd,sizeof cmd,"\"%s\" -m %d -r %s -s %d -t %d -T 127.0.0.1",exe,cfg_model,cfg_port,cfg_baud,RIG_INT_PORT);
+    char av[24][100]; int na=rigd_args(r,av,24);
+    char cmd[1200]; int o=snprintf(cmd,sizeof cmd,"\"%s\"",exe);
+    for(int i=0;i<na&&o>0&&o<(int)sizeof cmd;i++) o+=snprintf(cmd+o,sizeof cmd-(size_t)o,strchr(av[i],' ')?" \"%s\"":" %s",av[i]);
     FILE *ef=NULL; unsigned long ec=0;
     void *proc=wp_spawn(cmd,&ef,&ec);
     if(!proc) { snprintf(rig_status,sizeof rig_status,"Rig: cannot start rigctld.exe (Windows error %lu)",ec); return -1; }
@@ -723,10 +824,10 @@ static void rigd_stop(void) {
     }
 }
 /* Start rigctld as a child and wait until it listens. 0 = ok, else message in rig_status. */
-static int rigd_start(void) {
+static int rigd_start(const RigCfg *r) {
     const char *exe=getenv("DIGIPAN_RIGCTLD"); if(!exe) exe="rigctld";
-    char m[16], b[16], t[16];
-    snprintf(m,sizeof m,"%d",cfg_model); snprintf(b,sizeof b,"%d",cfg_baud); snprintf(t,sizeof t,"%d",RIG_INT_PORT);
+    char av[24][100]; int na=rigd_args(r,av,24);
+    char *argv_[26]; argv_[0]=(char*)exe; for(int i=0;i<na;i++) argv_[i+1]=av[i]; argv_[na+1]=NULL;
     int ep[2]; if(pipe(ep)!=0) { snprintf(rig_status,sizeof rig_status,"Rig: cannot create pipe"); return -1; }
     pid_t pid=fork();
     if(pid<0) { close(ep[0]); close(ep[1]); snprintf(rig_status,sizeof rig_status,"Rig: fork failed"); return -1; }
@@ -736,7 +837,7 @@ static int rigd_start(void) {
         int dn=open("/dev/null",O_RDWR);
         if(dn>=0) { dup2(dn,0); dup2(dn,1); }
         dup2(ep[1],2); close(ep[0]); close(ep[1]);
-        execlp(exe,exe,"-m",m,"-r",cfg_port,"-s",b,"-t",t,"-T","127.0.0.1",(char*)NULL);
+        execvp(exe,argv_);
         dprintf(2,"cannot run %s",exe); _exit(127);
     }
     close(ep[1]); fcntl(ep[0],F_SETFL,fcntl(ep[0],F_GETFL,0)|O_NONBLOCK);
@@ -764,21 +865,93 @@ static int rigd_start(void) {
 }
 #endif
 static int rig_is_numeric(const char *s) { if(!*s) return 0; for(;*s;s++) if(*s<'0'||*s>'9') return 0; return 1; }
-/* Apply the dialog settings: (re)start the radio link. */
-static void rig_apply(void) {
-    if(tx_active()) { snprintf(rig_status,sizeof rig_status,"Stop the transmission first"); return; }
-    if(cfg_model<=0 && rig_nmodels==0 && rig_is_numeric(rig_filter)) { cfg_model=atoi(rig_filter); snprintf(cfg_model_name,sizeof cfg_model_name,"model %d",cfg_model); }
-    rigd_stop();
-    if(!cfg_cat) { rig_enabled=0; snprintf(rig_status,sizeof rig_status,"Rig: PTT control off (VOX)"); rig_cfg_save(); return; }
-    if(cfg_model<=0) { rig_enabled=0; snprintf(rig_status,sizeof rig_status,"Select a radio model first"); return; }
-    snprintf(rig_status,sizeof rig_status,"Rig: starting %.40s ...",cfg_model_name);
-    snprintf(rig_host,sizeof rig_host,"127.0.0.1"); rig_port=RIG_INT_PORT;
-    if(rigd_start()!=0) { rig_enabled=0; return; }
-    rig_enabled=1;
-    char buf[128]; pthread_mutex_lock(&rig_mutex); int n=rig_xfer("f\n",buf,sizeof buf); pthread_mutex_unlock(&rig_mutex);
-    if(n>0 && strncmp(buf,"RPRT",4)!=0) snprintf(rig_status,sizeof rig_status,"Rig: %.40s - CAT OK, %.4f MHz",cfg_model_name,atof(buf)/1e6);
-    else snprintf(rig_status,sizeof rig_status,"Rig: %.40s - rigctld runs but the radio does not answer (check cable/baud/CAT menu)",cfg_model_name);
-    rig_cfg_save();
+/* (Re)start the radio link with the given settings. Runs in the background thread (rig_job). */
+static void rig_apply_run(const RigCfg *r) {
+    atomic_store(&ptt_route,0); atomic_store(&rig_enabled,0);
+    rigd_stop(); ser_close();
+    rig_cur=*r;
+    if(r->ptt==1&&!r->cat) { snprintf(rig_status,sizeof rig_status,"PTT = CAT needs CAT: On (or choose VOX, RTS or DTR)"); return; }
+    if(r->cat) {
+        if(r->model<=0) { snprintf(rig_status,sizeof rig_status,"Select a radio model first"); return; }
+        snprintf(rig_status,sizeof rig_status,"Rig: starting %.40s ...",r->name); rig_note();
+        snprintf(rig_host,sizeof rig_host,"127.0.0.1"); rig_port=RIG_INT_PORT;
+        if(rigd_start(r)!=0) return;
+        char buf[128]; pthread_mutex_lock(&rig_mutex); int n=rig_xfer("f\n",buf,sizeof buf); pthread_mutex_unlock(&rig_mutex);
+        if(n>0 && strncmp(buf,"RPRT",4)!=0) snprintf(rig_status,sizeof rig_status,"Rig: %.40s - CAT OK, %.4f MHz, PTT: %s",r->name,atof(buf)/1e6,ptt_names[r->ptt]);
+        else snprintf(rig_status,sizeof rig_status,"Rig: %.40s - rigctld runs but the radio does not answer (check cable/baud/CAT menu)",r->name);
+        atomic_store(&rig_enabled,1);
+        if(r->ptt!=0) atomic_store(&ptt_route,1);      /* CAT, or RTS/DTR switched by Hamlib on the CAT port */
+        return;
+    }
+    if(r->ptt>=2) {
+        char e[120];
+        if(ser_open(r->port,r->ptt==3,r->fdtr,r->frts,e,sizeof e)!=0) { snprintf(rig_status,sizeof rig_status,"Rig: PTT port failed: %.100s",e); return; }
+        snprintf(rig_status,sizeof rig_status,"Rig: PTT on %.60s %s line, no CAT - OK",r->port,ptt_names[r->ptt]);
+        atomic_store(&ptt_route,2);
+        return;
+    }
+    snprintf(rig_status,sizeof rig_status,"Rig: PTT control off (VOX)");
+}
+/* Test PTT: 1 s of transmission with the applied settings, then back to receive. */
+static void rig_test_run(void) {
+    if(atomic_load(&ptt_route)==0) {
+        if(rig_cur.ptt==0) snprintf(rig_status,sizeof rig_status,"Test PTT: PTT is VOX - nothing to switch");
+        return;                                        /* otherwise Apply failed: its message stays */
+    }
+    snprintf(rig_status,sizeof rig_status,"Test PTT: transmitting for 1 s ..."); rig_note();
+    if(rig_ptt(1)!=0) { rig_ptt(0); snprintf(rig_status,sizeof rig_status,"Test PTT failed - the radio did not switch to TX"); return; }
+    msleep_ms(1000);
+    int ok=0; for(int k=0;k<6&&!ok;k++) { if(rig_ptt(0)==0) ok=1; else msleep_ms(200); }
+    snprintf(rig_status,sizeof rig_status,ok?"Test PTT OK: 1 s TX (%s), back to RX":"Test PTT: PTT OFF FAILED - CHECK THE RADIO! (%s)",ptt_names[rig_cur.ptt]);
+}
+/* Apply and Test PTT run in a background thread: a radio that does not answer must not freeze the window.
+   It is one long-lived thread, not one per job: on Linux rigctld gets SIGTERM (PR_SET_PDEATHSIG) when the THREAD that
+   started it ends, so that thread must live as long as the program. */
+static pthread_t rig_thr; static int rig_thr_live=0, rig_job_test=0, rig_job_pending=0, rig_job_quit=0;
+static pthread_mutex_t rig_job_mu=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t rig_job_cv=PTHREAD_COND_INITIALIZER;
+static RigCfg rig_job_cfg;
+static void *rig_worker(void *unused) {
+    (void)unused;
+    for(;;) {
+        pthread_mutex_lock(&rig_job_mu);
+        while(!rig_job_pending&&!rig_job_quit) pthread_cond_wait(&rig_job_cv,&rig_job_mu);
+        if(!rig_job_pending) { pthread_mutex_unlock(&rig_job_mu); break; }
+        rig_job_pending=0;
+        RigCfg r=rig_job_cfg; int test=rig_job_test;
+        pthread_mutex_unlock(&rig_job_mu);
+        if(!test||memcmp(&r,&rig_cur,sizeof rig_cur)!=0||(atomic_load(&ptt_route)==0&&r.ptt!=0)) rig_apply_run(&r);
+        if(test) { rig_note(); rig_test_run(); }
+        rig_note();
+        atomic_store(&rig_busy,0);
+    }
+    return NULL;
+}
+static void rig_worker_stop(void) {
+    if(!rig_thr_live) return;
+    pthread_mutex_lock(&rig_job_mu); rig_job_quit=1; pthread_cond_signal(&rig_job_cv); pthread_mutex_unlock(&rig_job_mu);
+    pthread_join(rig_thr,NULL); rig_thr_live=0;                       /* a running Apply / Test PTT ends by itself first */
+}
+static void rig_snapshot(RigCfg *r) {
+    memset(r,0,sizeof *r);
+    r->model=cfg_model; r->baud=cfg_baud; r->cat=cfg_cat; r->ptt=cfg_ptt; r->fdtr=cfg_force_dtr; r->frts=cfg_force_rts;
+    snprintf(r->port,sizeof r->port,"%s",cfg_port); snprintf(r->name,sizeof r->name,"%s",cfg_model_name);
+}
+/* test=0: Apply, 1: Test PTT (applies first when the settings changed). 0 = started. */
+static int rig_job(int test) {
+    if(atomic_load(&rig_busy)) return -1;
+    if(tx_active()) { snprintf(rig_status,sizeof rig_status,"Stop the transmission first"); return -1; }
+    if(!rig_thr_live) {
+        if(pthread_create(&rig_thr,NULL,rig_worker,NULL)!=0) { snprintf(rig_status,sizeof rig_status,"Rig: cannot start a thread"); return -1; }
+        rig_thr_live=1;
+    }
+    snprintf(rig_status,sizeof rig_status,test?"Test PTT ...":"Applying ...");
+    atomic_store(&rig_busy,1);
+    pthread_mutex_lock(&rig_job_mu);
+    rig_snapshot(&rig_job_cfg); rig_job_test=test; rig_job_pending=1;
+    pthread_cond_signal(&rig_job_cv);
+    pthread_mutex_unlock(&rig_job_mu);
+    return 0;
 }
 static void tx_type_char(char ch) {
     pthread_mutex_lock(&enc_mutex);
@@ -802,8 +975,9 @@ static void tx_shutdown(void) {
     atomic_store(&tx_abort,1); atomic_store(&tx_req,0);
     atomic_store(&tx_running,0);
     pthread_join(tx_thread,NULL);
+    rig_worker_stop();
     rig_ptt(0); rig_close();                                          /* belt and braces */
-    rigd_stop();
+    rigd_stop(); ser_close();
     if(tx_enc) { psk31_enc_free(tx_enc); tx_enc=NULL; }
     if(dx_enc) { pskdx_enc_free(dx_enc); dx_enc=NULL; }
 }
@@ -1057,24 +1231,46 @@ static double real_level_at_hz(double hz) {
 
 #ifdef _WIN32
 static void enumerate_audio_devices(void) {
-    audio_device_count=0;
+    aw_rescan();
+    audio_device_count=0; audio_out_count=0;
     snprintf(audio_devices[audio_device_count++],128,"default");
     int n=aw_input_count();
     for(int i=0;i<n&&audio_device_count<30;i++) snprintf(audio_devices[audio_device_count++],128,"%s",aw_input_name(i));
+    for(int i=0;i<audio_device_count;i++) snprintf(audio_labels[i],128,"%s",audio_devices[i]);
+    n=aw_output_count();
+    for(int i=0;i<n&&audio_out_count<30;i++) { snprintf(audio_out_devices[audio_out_count],128,"%s",aw_output_name(i)); snprintf(audio_out_labels[audio_out_count],128,"%s",aw_output_name(i)); audio_out_count++; }
 }
 #else
+/* Every PCM device of every card, by direction (snd_ctl_pcm_info): a playback-only device (HDMI) is not offered as input. */
 static void enumerate_audio_devices(void) {
-    audio_device_count=0;
-    audio_devices[audio_device_count][0]='\0';
-    snprintf(audio_devices[audio_device_count++],128,"default");
+    audio_device_count=0; audio_out_count=0;
+    snprintf(audio_devices[0],128,"default"); snprintf(audio_labels[0],128,"default"); audio_device_count=1;
     int card=-1;
-    while(snd_card_next(&card)==0 && card>=0 && audio_device_count<30) {
-        char name[128];
-        snprintf(name,sizeof name,"plughw:%d,0",card);   /* plug: rate/channel conversion */
-        snprintf(audio_devices[audio_device_count++],128,"%s",name);
+    while(snd_card_next(&card)==0 && card>=0) {
+        char hw[16]; snprintf(hw,sizeof hw,"hw:%d",card);
+        snd_ctl_t *ctl=NULL; if(snd_ctl_open(&ctl,hw,0)<0) continue;
+        snd_ctl_card_info_t *ci; snd_ctl_card_info_alloca(&ci);
+        char cname[80]=""; if(snd_ctl_card_info(ctl,ci)>=0) snprintf(cname,sizeof cname,"%s",snd_ctl_card_info_get_name(ci));
+        snd_pcm_info_t *pi; snd_pcm_info_alloca(&pi);
+        int dev=-1;
+        while(snd_ctl_pcm_next_device(ctl,&dev)==0 && dev>=0) {
+            for(int dir=0;dir<2;dir++) {
+                snd_pcm_info_set_device(pi,(unsigned)dev); snd_pcm_info_set_subdevice(pi,0);
+                snd_pcm_info_set_stream(pi,dir?SND_PCM_STREAM_PLAYBACK:SND_PCM_STREAM_CAPTURE);
+                if(snd_ctl_pcm_info(ctl,pi)<0) continue;
+                const char *pn=snd_pcm_info_get_name(pi);
+                char lab[128];
+                if(pn&&*pn&&strcmp(pn,cname)) snprintf(lab,sizeof lab,"plughw:%d,%d  %.40s: %.40s",card,dev,cname,pn);
+                else snprintf(lab,sizeof lab,"plughw:%d,%d  %.60s",card,dev,cname);
+                if(dir==0&&audio_device_count<30) { snprintf(audio_devices[audio_device_count],128,"plughw:%d,%d",card,dev); snprintf(audio_labels[audio_device_count++],128,"%s",lab); }   /* plug: rate/channel conversion */
+                if(dir==1&&audio_out_count<30) { snprintf(audio_out_devices[audio_out_count],128,"plughw:%d,%d",card,dev); snprintf(audio_out_labels[audio_out_count++],128,"%s",lab); }
+            }
+        }
+        snd_ctl_close(ctl);
     }
 }
 #endif
+static int audio_out_index(void) { for(int i=0;i<audio_out_count;i++) if(!strcmp(audio_out_devices[i],cfg_audio_out)) return i; return -1; }
 static void *audio_capture_worker(void *unused) {
     (void)unused;
     int16_t buf[512];
@@ -1540,14 +1736,31 @@ static void draw_freq_scale(int x,int y,int w) {
     }
     line(x,y-1,x+w,y-1,c.grid);
 }
+/* Audio menu: INPUT (RX) on the left, OUTPUT (TX) on the right. The first output row "Same as input" is the default. */
+#define AM_X 104
+#define AM_Y 75
+#define AM_CW 310
+#define AM_TOP (AM_Y+30)
+static int am_out_rows(void) { return 1+audio_out_count+(cfg_audio_out[0]&&audio_out_index()<0); }
+static int am_height(void) { int r=audio_device_count>am_out_rows()?audio_device_count:am_out_rows(); return AM_TOP-AM_Y+r*25+6; }
 static void draw_audio_menu_overlay(void) {
     if (!audio_menu) return;
-    int menu_h = audio_device_count * 25 + 8;
-    panel(104,75,310,menu_h,c.panel2,c.cyan);
+    panel(AM_X,AM_Y,2*AM_CW,am_height(),c.panel2,c.cyan);
+    txt(AM_X+10,AM_Y+20,"INPUT (RX)",c.muted); txt(AM_X+AM_CW+10,AM_Y+20,"OUTPUT (TX)",c.muted);
+    line(AM_X+AM_CW,AM_Y+6,AM_X+AM_CW,AM_Y+am_height()-6,c.grid);
     for (int i=0; i<audio_device_count; i++) {
-        if (i == audio_device_selected)
-            rfill(108,79+i*25,302,23,5,c.accd);
-        txt(114,95+i*25,audio_devices[i],c.text);
+        if (i == audio_device_selected) rfill(AM_X+4,AM_TOP+i*25,AM_CW-8,23,5,c.accd);
+        char t[48]; snprintf(t,sizeof t,"%.42s",audio_labels[i]); txt(AM_X+10,AM_TOP+16+i*25,t,c.text);
+    }
+    int sel=cfg_audio_out[0]?audio_out_index():-1, ox=AM_X+AM_CW;
+    for (int r=0; r<am_out_rows(); r++) {
+        char t[64];
+        if(r==0) snprintf(t,sizeof t,"Same as input");
+        else if(r<=audio_out_count) snprintf(t,sizeof t,"%.42s",audio_out_labels[r-1]);
+        else snprintf(t,sizeof t,"Not found: %.31s",cfg_audio_out);
+        int on=(r==0&&!cfg_audio_out[0])||(r>=1&&r-1==sel)||(r>audio_out_count);
+        if(on) rfill(ox+4,AM_TOP+r*25,AM_CW-8,23,5,c.accd);
+        txt(ox+10,AM_TOP+16+r*25,t,r>audio_out_count?c.yellow:c.text);
     }
 }
 static int log_bar_y(void);
@@ -1586,8 +1799,9 @@ static void draw(void) {
       if(tn) chip(cx,7,"TX",c.red,rgb(60,16,18)); else if(audio_pcm) chip(cx,7,"RX",c.green,rgb(14,48,30)); else chip(cx,7,"idle",c.muted,c.shade);
     }
     fill(0,37,width,57,c.panel);
-    txt(16,63,"Audio input",c.muted); button(104,43,260,32,audio_menu?"Select audio input":(audio_pcm?audio_devices[audio_device_selected]:"Choose audio input"),audio_menu);
+    txt(16,63,"Audio input",c.muted); { char al[40]; snprintf(al,sizeof al,"%.34s",audio_labels[audio_device_selected]); button(104,43,260,32,audio_menu?"Select audio":(audio_pcm?al:"Choose audio input"),audio_menu); }
     button(374,43,80,32,"Refresh",0);
+    if(cfg_audio_out[0]) { int oi=audio_out_index(); char ol[80]; snprintf(ol,sizeof ol,oi>=0?"TX out: %.60s":"TX out: Not found: %.50s",oi>=0?audio_out_labels[oi]:cfg_audio_out); txt(104,89,ol,oi>=0?c.muted:c.yellow); }
     { char pb[32]; snprintf(pb,sizeof pb,"Colors: %s",wf_pal_name[wf_pal_idx]); button(470,43,116,32,pb,0); } { char mb[40]; snprintf(mb,sizeof mb,"Mode: %s",mode_name(atomic_load(&rx_mode))); button(596,43,150,32,mb,atomic_load(&rx_mode)!=0); }
     button(770,43,140,32,"PSK Reporter",pskr_on);
     txt(1000,63,"Tuning",c.muted); rfill(width-170,43,150,32,6,c.black); rborder(width-170,43,150,32,6,c.cyan);
@@ -1665,7 +1879,7 @@ static void tx_button(int x,int y,int w,int h) {
 }
 /* ---------- radio setup dialog ---------- */
 #define DLG_W 640
-#define DLG_H 452
+#define DLG_H 488
 #define DLG_Y 100
 #define DLG_ROWS 8
 static char *rig_field(size_t *max) {
@@ -1746,7 +1960,8 @@ static void draw_rig_dialog(void) {
     txt(dx+20,dy+26,"Radio / CAT setup",c.text);
     txt(dx+DLG_W-250,dy+26,"Tab: next field   Esc: close",c.muted);
     txt(dx+20,dy+63,"Callsign",c.text); field_box(dx+90,dy+44,150,28,my_call,rig_focus==0);
-    txt(dx+270,dy+63,"PTT",c.text); button(dx+310,dy+44,200,28,cfg_cat?"CAT (Hamlib rigctld)":"None (VOX / manual)",cfg_cat);
+    txt(dx+270,dy+63,"CAT",c.text); button(dx+310,dy+44,160,28,cfg_cat?"On (Hamlib rigctld)":"Off",cfg_cat);
+    txt(dx+480,dy+63,cfg_cat?"frequency, PTT":"no frequency",c.muted);
     char hd[80]; snprintf(hd,sizeof hd,"Radio model - type to search (%d of %d)",rig_nvis,rig_nmodels);
     txt(dx+20,dy+100,hd,c.text);
     field_box(dx+20,dy+108,600,28,rig_filter,rig_focus==1);
@@ -1771,19 +1986,28 @@ static void draw_rig_dialog(void) {
     txt(dx+20,dy+371,"Port",c.text); field_box(dx+60,dy+352,300,28,cfg_port,rig_focus==2);
     button(dx+370,dy+352,60,28,"Next",0);
     txt(dx+450,dy+371,"Baud",c.text);
-    char bs[16]; snprintf(bs,sizeof bs,"%d",cfg_baud); button(dx+500,dy+352,100,28,bs,0);
+    char bs[16]; if(cfg_baud>0) snprintf(bs,sizeof bs,"%d",cfg_baud); else snprintf(bs,sizeof bs,"Default"); button(dx+500,dy+352,100,28,bs,0);
+    txt(dx+20,dy+407,"PTT",c.text);
+    for(int i=0;i<4;i++) button(dx+60+i*62,dy+388,58,28,ptt_names[i],cfg_ptt==i);
+    txt(dx+320,dy+407,"Keep on",c.text);
+    button(dx+390,dy+388,90,28,"DTR +V",cfg_force_dtr&&cfg_ptt!=3); button(dx+490,dy+388,90,28,"RTS +V",cfg_force_rts&&cfg_ptt!=2);
     int maxc=(DLG_W-40)/7; char st[200]; snprintf(st,sizeof st,"%.*s",maxc,rig_status);
-    txt(dx+20,dy+402,st,strstr(rig_status,"OK")?c.green:(strstr(rig_status,"fail")||strstr(rig_status,"not")||strstr(rig_status,"Select")||strstr(rig_status,"Stop")||strstr(rig_status,"does not"))?c.yellow:c.text);
-    button(dx+20,dy+412,100,28,"Apply",1); button(dx+130,dy+412,110,28,"Disconnect",0); button(dx+250,dy+412,80,28,"Close",0);
+    txt(dx+20,dy+438,st,strstr(rig_status,"FAIL")?c.red:strstr(rig_status,"OK")?c.green:(strstr(rig_status,"fail")||strstr(rig_status,"not")||strstr(rig_status,"Select")||strstr(rig_status,"Stop")||strstr(rig_status,"needs")||strstr(rig_status,"cannot"))?c.yellow:c.text);
+    int busy=atomic_load(&rig_busy);
+    button(dx+20,dy+448,100,28,busy?"Wait...":"Apply",!busy); button(dx+130,dy+448,110,28,"Disconnect",0); button(dx+250,dy+448,130,28,"Test PTT (1 s)",0); button(dx+390,dy+448,80,28,"Close",0);
 }
-static void rig_dlg_apply(void) { cfg_cat=cfg_cat||cfg_model>0||rig_is_numeric(rig_filter); begin_buf((width-DLG_W)/2,DLG_Y,DLG_W,DLG_H); draw_rig_dialog(); end_buf(); XFlush(dpy); rig_apply(); dlg_full=1; }
+static void rig_dlg_apply(void) {
+    if(cfg_model<=0 && rig_nmodels==0 && rig_is_numeric(rig_filter)) { cfg_model=atoi(rig_filter); snprintf(cfg_model_name,sizeof cfg_model_name,"model %d",cfg_model); cfg_cat=1; }
+    rig_cfg_save();
+    rig_job(0);
+}
 static int rig_hit(int rx,int ry,int x,int y,int w,int h) { return rx>=x&&rx<x+w&&ry>=y&&ry<y+h; }
 static void rig_dlg_click(int bx,int by,int btn) {
     int rx=bx-(width-DLG_W)/2, ry=by-DLG_Y;
     if(btn==4||btn==5) { rig_scroll+=btn==4?-3:3; if(rig_scroll>rig_nvis-DLG_ROWS) rig_scroll=rig_nvis-DLG_ROWS; if(rig_scroll<0) rig_scroll=0; return; }
     if(btn!=1) return;
     if(rig_hit(rx,ry,90,44,150,28)) { rig_focus=0; ed_click(my_call,rx-90,150); }
-    else if(rig_hit(rx,ry,310,44,200,28)) cfg_cat=!cfg_cat;
+    else if(rig_hit(rx,ry,310,44,160,28)) { cfg_cat=!cfg_cat; if(!cfg_cat&&cfg_ptt==1) cfg_ptt=0; }
     else if(rig_hit(rx,ry,20,108,600,28)) { rig_focus=1; ed_click(rig_filter,rx-20,600); }
     else if(rig_hit(rx,ry,20,142,600,DLG_ROWS*22+4)) { int i=rig_scroll+(ry-142-2)/22; if(i>=0&&i<rig_nvis) { rig_select_vis(i); cfg_cat=1; } }
     else if(rig_hit(rx,ry,60,352,300,28)) { rig_focus=2; ed_click(cfg_port,rx-60,300); }
@@ -1793,15 +2017,30 @@ static void rig_dlg_click(int bx,int by,int btn) {
         else { int k=-1; for(int i=0;i<rig_nports;i++) if(!strcmp(rig_ports[i],cfg_port)) k=i; snprintf(cfg_port,sizeof cfg_port,"%.90s",rig_ports[(k+1)%rig_nports]); }
     }
     else if(rig_hit(rx,ry,500,352,100,28)) {
-        int k=0; for(int i=0;i<6;i++) if(rig_bauds[i]==cfg_baud) k=i;
-        cfg_baud=rig_bauds[(k+1)%6];
+        int k=0; for(int i=0;i<NBAUDS;i++) if(rig_bauds[i]==cfg_baud) k=i;
+        cfg_baud=rig_bauds[(k+1)%NBAUDS];
     }
-    else if(rig_hit(rx,ry,20,412,100,28)) rig_dlg_apply();
-    else if(rig_hit(rx,ry,130,412,110,28)) {
+    else if(ry>=388&&ry<416&&rx>=60&&rx<60+4*62) {
+        int i=(rx-60)/62;
+        cfg_ptt=i;
+        if(i==1&&!cfg_cat) snprintf(rig_status,sizeof rig_status,"PTT = CAT needs CAT: On");
+        else if(i>=2) snprintf(rig_status,sizeof rig_status,cfg_cat?"PTT: Hamlib switches %s on the CAT port":"PTT: %s line of the port, without CAT",ptt_names[i]);
+    }
+    else if(rig_hit(rx,ry,390,388,90,28)) {
+        if(cfg_ptt==3) snprintf(rig_status,sizeof rig_status,"DTR is the PTT line - it cannot be kept on");
+        else cfg_force_dtr=!cfg_force_dtr;
+    }
+    else if(rig_hit(rx,ry,490,388,90,28)) {
+        if(cfg_ptt==2) snprintf(rig_status,sizeof rig_status,"RTS is the PTT line - it cannot be kept on");
+        else cfg_force_rts=!cfg_force_rts;
+    }
+    else if(rig_hit(rx,ry,20,448,100,28)) rig_dlg_apply();
+    else if(rig_hit(rx,ry,130,448,110,28)) {
         if(tx_active()) snprintf(rig_status,sizeof rig_status,"Stop the transmission first");
-        else { cfg_cat=0; rig_apply(); dlg_full=1; }
+        else if(!atomic_load(&rig_busy)) { cfg_cat=0; cfg_ptt=0; rig_cfg_save(); rig_job(0); }
     }
-    else if(rig_hit(rx,ry,250,412,80,28)) rig_dlg_close();
+    else if(rig_hit(rx,ry,250,448,130,28)) { rig_cfg_save(); rig_job(1); }
+    else if(rig_hit(rx,ry,390,448,80,28)) rig_dlg_close();
 }
 static void rig_dlg_key(KeySym ks,const char *kb,int kl) {
     if(ks==XK_Escape) { rig_dlg_close(); return; }
@@ -2635,13 +2874,13 @@ int main(int argc,char **argv) {
         if(!strcmp(argv[i],"-r") && i+1<argc) {
             const char *a=argv[++i];
             cli_rig=1;
-            if(!strcmp(a,"none")) rig_enabled=0;
+            if(!strcmp(a,"none")) { rig_enabled=0; ptt_route=0; }
             else {
                 const char *col=strrchr(a,':');
                 if(col) { size_t n=(size_t)(col-a); if(n>=sizeof rig_host) n=sizeof rig_host-1; memcpy(rig_host,a,n); rig_host[n]=0; rig_port=atoi(col+1); }
                 else snprintf(rig_host,sizeof rig_host,"%.60s",a);
                 if(rig_port<=0||rig_port>65535) { usage(argv[0]); return 1; }
-                rig_enabled=1; snprintf(rig_status,sizeof rig_status,"Rig: external rigctld %s:%d",rig_host,rig_port);
+                rig_enabled=1; ptt_route=1; snprintf(rig_status,sizeof rig_status,"Rig: external rigctld %s:%d",rig_host,rig_port);
             }
         } else if(!strcmp(argv[i],"-l") && i+1<argc) {
             snprintf(log_path,sizeof log_path,"%.290s",argv[++i]);
@@ -2676,7 +2915,7 @@ int main(int argc,char **argv) {
     tx_enc=psk31_enc_new(AUDIO_RATE,tuned);
     if(tx_enc) { psk31_enc_set_amplitude(tx_enc,TX_AMPL); psk31_enc_set_tx(tx_enc,0); }
     if(atomic_load(&rx_mode)) dx_enc=pskdx_enc_new(atomic_load(&rx_mode)-1,tuned,TX_AMPL);
-    if(!cli_rig && cfg_cat && cfg_model>0) rig_apply();   /* start the saved radio link */
+    if(!cli_rig && ((cfg_cat && cfg_model>0) || cfg_ptt>=2)) rig_job(0);   /* start the saved radio link (in the background) */
     atomic_store(&tx_running,1);
     pthread_create(&tx_thread,NULL,tx_worker,NULL);
     atomic_store(&audio_running,1);
@@ -2767,10 +3006,21 @@ int main(int argc,char **argv) {
                   } }
                 int wy=112, wh=WF_H, left=48, pw=width-66;
                 if(e.xbutton.button==1 && audio_menu &&
-                   e.xbutton.x>=104 && e.xbutton.x<=414 &&
-                   e.xbutton.y>=75 && e.xbutton.y<75+audio_device_count*25+8) {
-                    int idx=(e.xbutton.y-79)/25;
-                    if(idx>=0 && idx<audio_device_count) {
+                   e.xbutton.x>=AM_X+AM_CW && e.xbutton.x<AM_X+2*AM_CW &&
+                   e.xbutton.y>=AM_Y && e.xbutton.y<AM_Y+am_height()) {
+                    int r=e.xbutton.y>=AM_TOP?(e.xbutton.y-AM_TOP)/25:-1;
+                    if(r>=0 && r<=audio_out_count) {
+                        if(tx_active()) tx_set_msg("Stop the transmission before changing the output");
+                        else { if(r==0) cfg_audio_out[0]=0; else snprintf(cfg_audio_out,sizeof cfg_audio_out,"%s",audio_out_devices[r-1]); rig_cfg_save(); }
+                    }
+                    audio_menu=0; draw();
+                }
+                else if(e.xbutton.button==1 && audio_menu &&
+                   e.xbutton.x>=AM_X && e.xbutton.x<AM_X+AM_CW &&
+                   e.xbutton.y>=AM_Y && e.xbutton.y<AM_Y+am_height()) {
+                    int idx=e.xbutton.y>=AM_TOP?(e.xbutton.y-AM_TOP)/25:-1;
+                    if(idx>=0 && idx<audio_device_count && tx_active()) { tx_set_msg("Stop the transmission before changing the input"); audio_menu=0; draw(); }
+                    else if(idx>=0 && idx<audio_device_count) {
                         audio_device_selected=idx;
                         pthread_mutex_lock(&audio_mutex); audio_wr=0; pthread_mutex_unlock(&audio_mutex); rx_clear_all();
                         pthread_mutex_lock(&decode_text_mutex); snprintf(decode_text,sizeof decode_text,"Waiting for signal..."); pthread_mutex_unlock(&decode_text_mutex);
@@ -2785,6 +3035,16 @@ int main(int argc,char **argv) {
                         audio_menu=0;
                         draw();
                     }
+                }
+                else if(e.xbutton.button==1 && e.xbutton.y>=43 && e.xbutton.y<=75 && e.xbutton.x>=374 && e.xbutton.x<=454) {
+                    /* Refresh: read the sound card lists again (USB interface plugged in after start) */
+                    if(tx_active()) tx_set_msg("Stop the transmission first");
+                    else {
+                        char cur[128]; snprintf(cur,sizeof cur,"%s",audio_devices[audio_device_selected]);
+                        enumerate_audio_devices();
+                        audio_device_selected=0; for(int i=0;i<audio_device_count;i++) if(!strcmp(audio_devices[i],cur)) audio_device_selected=i;
+                    }
+                    audio_menu=0; draw();
                 }
                 else if(e.xbutton.button==1 && e.xbutton.y>=43 &&
                         e.xbutton.y<=75 && e.xbutton.x>=104 && e.xbutton.x<=364) {
@@ -2856,6 +3116,7 @@ int main(int argc,char **argv) {
          * waterfall area. Resume updates as soon as it closes.
          */
         if(atomic_exchange(&pk_done,0)&&pk_dlg) pk_redraw();
+        { static int last_rg=0; int g_=atomic_load(&rig_gen); if(g_!=last_rg) { last_rg=g_; if(rig_dlg) dlg_redraw(0,draw_rig_dialog,DLG_H); else if(!audio_menu&&!mac_dlg&&!log_dlg&&!pk_dlg&&!lk_dlg) draw(); } }   /* Apply / Test PTT finished in the background */
         if(atomic_exchange(&hq_done,0)) { hq_apply(); if(lk_dlg) dlg_redraw(0,draw_lk_dialog,LK_H); else if(!rig_dlg&&!mac_dlg&&!log_dlg&&!pk_dlg) { draw_log_bar(); XFlush(dpy); } }
         { static int last_tx=-1; int t_=tx_active(); if(t_!=last_tx) { last_tx=t_; if(!rig_dlg&&!mac_dlg&&!log_dlg&&!pk_dlg && !lk_dlg) draw(); } }   /* TX started/ended by itself (Auto TX, time limit, PTT error): redraw the red frame, chip and button */
         { static int last_rows=-1; int rr_=rx_rows(); if(rr_!=last_rows) { last_rows=rr_; if(!rig_dlg&&!mac_dlg&&!log_dlg&&!pk_dlg && !lk_dlg) draw(); } }   /* channel count changed (also by Auto RX): redraw the whole layout, no stale TX line in the RX area */

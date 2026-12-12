@@ -38,6 +38,17 @@ On Esc a PskDX transmission stops abruptly; no automatic channel search for PskD
 - [ ] Include the Windows version, the audio device name and the COM port type (Silicon Labs, FTDI…) in your feedback
 
 
+## Audio output, PTT and CAT (next version)
+- [ ] *Audio input* menu: the OUTPUT (TX) column lists the playback devices; Linux: HDMI is not in the INPUT column
+- [ ] Same as input: TX goes to the same sound card as before; a chosen output is used for TX and shown as "TX out: …"; it survives a restart
+- [ ] Unplug the chosen output: "Not found: …" in the menu, TX does not key the radio
+- [ ] Radio: CAT On + PTT CAT, Apply → "CAT OK"; Test PTT (1 s) keys the rig for one second
+- [ ] CAT On + PTT RTS (or DTR): Test PTT keys the rig through the line
+- [ ] CAT Off + PTT RTS/DTR (simple PTT interface): the line is low after Apply, high only while transmitting, low again after TX and after exit
+- [ ] Keep on DTR +V with a DTR-powered CAT interface: the rig answers
+- [ ] Baud Default and a fixed baud both work
+- [ ] A radio that does not answer: the window stays responsive during Apply
+
 ## New in 0.5
 - [ ] Clicking a callsign in the received text fills the Call field; nothing happens for non-callsign words
 - [ ] Lookup: right-click the button, enter HamQTH user + password (or API key) → Name and QTH are filled (yellow), country and distance are shown

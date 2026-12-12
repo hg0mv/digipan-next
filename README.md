@@ -26,7 +26,7 @@ Config: `~/.config/digipan/config`, log: `~/digipan_log.adi` (ADIF).
 
 ## Quick start
 1. Select the audio input (top) and click on the waterfall to tune.
-2. **Radio** button: rig type, serial port, speed → the program starts rigctld. Without it, use VOX or manual PTT.
+2. **Radio** button: **CAT** On (rig type, serial port, speed; the program starts rigctld) and **PTT**: VOX, CAT, or the RTS/DTR line of the serial port (also without CAT). **Test PTT (1 s)** checks it. The TX output can be a different sound card than the input (*Audio input* menu, OUTPUT column).
 3. **TX** button (or an F-key macro) to transmit; type into the TX line; **Esc** stops immediately. Auto TX switches off by itself at the end of the text.
 4. **Mode** button: BPSK31 → PskDX → PskDX-deep. In PskDX the text is sent with **Enter**.
 5. **Auto RX** button (BPSK31 mode): the program scans 500–3000 Hz for BPSK31 signals and opens a channel for each; a channel that goes silent is closed after 1 minute.
