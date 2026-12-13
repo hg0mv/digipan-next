@@ -1,5 +1,13 @@
 # DigiPan Next 0.5
 
+**How SSTV Next is made:** HG0MV designs the program and tests it on the air. Much of the
+code is written by an AI coding assistant (Anthropic's Claude) under his direction; the
+commits show it as co-author. Every change is checked with simulated and recorded signals
+and by testers in real QSOs. The full source is here under the GPLv3, so anyone can review
+it.
+
+**Így készül az SSTV Next:** A programot HG0MV tervezi, és éles adáskörülmények között teszteli. A forráskód jelentős részét – az ő irányítása alatt – egy mesterséges intelligencián alapuló kódoló asszisztens (az Anthropic Claude nevű rendszere) írta; a verziókezelő rendszer bejegyzései (commitjai) ezt társzerzőként tüntetik fel. Minden módosítást ellenőriznek szimulált, illetve rögzített jelekkel, valamint tesztelők segítségével, valós rádióösszeköttetések (QSO-k) során. A teljes forráskód elérhető itt, a GPLv3 licenc alatt, így bárki áttekintheti.
+
 [Magyar nyelvű leírás (Hungarian)](README.hu.md)
 
 A BPSK31 and PskDX transceiver program for Linux and Windows: waterfall, multichannel decoding, AFC,
