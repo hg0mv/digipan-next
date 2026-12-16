@@ -96,7 +96,7 @@
 #define FMAX 2500.0
 #define PSK_BW 31.25
 
-typedef struct { unsigned long bg, panel, panel2, grid, text, muted, green, cyan, blue, yellow, red, black, amber, accd, hi, shade; } Palette;
+typedef struct { unsigned long bg, panel, panel2, grid, text, muted, green, acc, teal, yellow, red, black, amber, accd, hi, shade; } Palette;
 static Display *dpy;
 static Window win;
 static GC gc;
@@ -1009,14 +1009,19 @@ static void build_palette(int idx) {
     }
 }
 static void init_palette(void) {
-    c.bg=rgb(9,13,19); c.panel=rgb(17,23,32); c.panel2=rgb(26,34,46);
-    c.grid=rgb(43,55,72); c.text=rgb(232,238,246); c.muted=rgb(124,141,161);
-    c.green=rgb(74,222,128); c.cyan=rgb(56,189,248); c.blue=rgb(37,99,235);
-    c.yellow=rgb(250,204,21); c.red=rgb(248,81,73); c.black=rgb(6,9,14);
-    c.amber=rgb(251,146,60); c.accd=rgb(12,74,110); c.hi=rgb(44,56,74); c.shade=rgb(12,17,25);
+    /* "front panel" theme: warm graphite, amber display accent (like a transceiver's VFO), green/red status lamps */
+    c.bg=rgb(15,16,18); c.panel=rgb(23,25,28); c.panel2=rgb(34,37,42);
+    c.grid=rgb(52,56,63); c.text=rgb(236,231,220); c.muted=rgb(142,136,124);
+    c.green=rgb(110,224,150); c.acc=rgb(255,178,56); c.teal=rgb(64,210,196);
+    c.yellow=rgb(250,214,90); c.red=rgb(255,84,72); c.black=rgb(9,10,11);
+    c.amber=rgb(255,138,76); c.accd=rgb(60,43,16); c.hi=rgb(50,54,61); c.shade=rgb(19,20,23);
     build_palette(wf_pal_idx);
 }
 static void color(unsigned long v){ XSetForeground(dpy,gc,v); }
+static unsigned long mixc_(unsigned long a,unsigned long b,double t) {     /* colour blend, packed 0xRRGGBB (TrueColor) */
+    int ar=(int)((a>>16)&255),ag=(int)((a>>8)&255),ab=(int)(a&255), br=(int)((b>>16)&255),bg=(int)((b>>8)&255),bb=(int)(b&255);
+    return rgb((unsigned)(ar+(br-ar)*t),(unsigned)(ag+(bg-ag)*t),(unsigned)(ab+(bb-ab)*t));
+}
 /* Off-screen drawing: begin_buf() redirects fill/line/txt/rect into a pixmap, end_buf() copies it to the window in one go (no flicker). */
 static Drawable dst=0; static int ox=0, oy=0;
 static Pixmap buf_pm=0; static int buf_w=0, buf_h=0;
@@ -1051,6 +1056,14 @@ static void rborder(int x,int y,int w,int h,int r,unsigned long v) {
     XDrawArc(dpy,d,gc,x+w-2*r,y+h-2*r,(unsigned)(2*r),(unsigned)(2*r),270*64,90*64);
 }
 static void panel(int x,int y,int w,int h,unsigned long fillc,unsigned long border) { rfill(x,y,w,h,8,fillc); rborder(x,y,w,h,8,border); }
+/* dialog window: title strip with an amber mark on top, body below (the caller writes the title at y+26) */
+static void dlg_frame(int x,int y,int w,int h) {
+    rfill(x,y,w,h,8,c.panel); rfill(x,y,w,34,8,c.panel2); fill(x,y+26,w,8,c.panel2);
+    line(x+1,y+34,x+w-2,y+34,c.black); rborder(x,y,w,h,8,c.grid);
+    fill(x+20,y,64,3,c.acc);
+}
+/* selected row in a list: dim amber with a bright mark on the left */
+static void sel_row(int x,int y,int w,int h) { fill(x,y,w,h,c.accd); fill(x,y,3,h,c.acc); }
 /* vertical gradient between two RGB colours (cached allocation per call is cheap for small bands) */
 static void vgrad(int x,int y,int w,int h,unsigned r1,unsigned g1,unsigned b1,unsigned r2,unsigned g2,unsigned b2) {
     static unsigned long cache[64]; static unsigned key[64]; static int nc=0;
@@ -1063,8 +1076,10 @@ static void vgrad(int x,int y,int w,int h,unsigned r1,unsigned g1,unsigned b1,un
     }
 }
 static int tw(const char *t) { static XFontStruct *f=NULL; if(!f) f=XQueryFont(dpy,XGContextFromGC(gc)); return f?XTextWidth(f,t,(int)strlen(t)):(int)strlen(t)*7; }
-static void chip(int x,int y,const char *t,unsigned long col,unsigned long fillc) {   /* small rounded status pill; returns nothing, width = tw+20 */
-    int w=tw(t)+20; rfill(x,y,w,22,11,fillc); rborder(x,y,w,22,11,col); txt(x+10,y+16,t,col);
+static void lamp(int cx,int cy,int r,unsigned long col,int on);
+static int chip(int x,int y,const char *t,unsigned long col,int on) {   /* status pill with a lamp; returns its width */
+    int w=tw(t)+30; rfill(x,y,w,22,11,c.shade); rborder(x,y,w,22,11,c.grid);
+    lamp(x+11,y+11,3,col,on); txt(x+20,y+15,t,on?c.text:c.muted); return w;
 }
 static int bx0, by0, bw0, bh0;
 static int full_buf=0;   /* draw() renders the whole window off-screen; nested buffers are then no-ops */
@@ -1082,10 +1097,58 @@ static void end_buf(void) {
     XCopyArea(dpy,buf_pm,win,gc,0,0,(unsigned)bw0,(unsigned)bh0,bx0,by0);
     dst=0; ox=oy=0;
 }
+/* Buttons look like the keys of a radio front panel: a raised key with a dark lower edge. active = selected (amber). */
+static void key_body(int x,int y,int w,int h,int active) {
+    rfill(x,y+1,w,h,5,c.black);                                               /* lower edge / shadow */
+    rfill(x,y,w,h-1,5,active?c.accd:c.panel2); rborder(x,y,w,h-1,5,active?c.acc:c.grid);
+    line(x+5,y+1,x+w-6,y+1,active?mixc_(c.accd,c.acc,0.35):c.hi);           /* top highlight */
+}
 static void button(int x,int y,int w,int h,const char *s,int active) {
-    rfill(x,y,w,h,6,active?c.accd:c.panel2); rborder(x,y,w,h,6,active?c.cyan:c.grid);
-    if(!active) line(x+6,y+1,x+w-7,y+1,c.hi);                                 /* soft top highlight */
-    int t=tw(s); int tx_=(t+16<=w)?x+(w-t)/2:x+8; txt(tx_,y+h/2+5,s,active?c.text:c.text);
+    key_body(x,y,w,h,active);
+    int t=tw(s); int tx_=(t+16<=w)?x+(w-t)/2:x+8; txt(tx_,y+h/2+4,s,active?c.acc:c.text);
+}
+/* a round status lamp, r = radius */
+static void lamp(int cx,int cy,int r,unsigned long col,int on) {
+    if(on) rfill(cx-r-2,cy-r-2,2*r+4,2*r+4,r+2,mixc_(c.panel2,col,0.25));   /* glow */
+    rfill(cx-r,cy-r,2*r+1,2*r+1,r,on?col:c.black);
+    if(!on) rborder(cx-r-1,cy-r-1,2*r+3,2*r+3,r+1,c.grid);
+}
+/* on/off key: a lamp on the left shows the state (lit green = on) */
+static void toggle_btn(int x,int y,int w,int h,const char *s,int on) {
+    key_body(x,y,w,h,0);
+    int t=tw(s), tx_=x+(w-t)/2+6;
+    lamp(tx_-10,y+h/2-1,3,c.green,on);
+    txt(tx_,y+h/2+4,s,on?c.text:c.muted);
+}
+/* text with extra letter spacing (labels, brand) */
+static int txt_sp(int x,int y,const char *s,int sp,unsigned long v) {
+    char one[2]={0,0};
+    for(;*s;s++) { one[0]=*s; txt(x,y,one,v); x+=tw(one)+sp; }
+    return x;
+}
+/* Seven-segment display: digits, '.', '-' and ' '. Unlit segments are drawn faintly, like a real LCD. Returns the width. */
+static int seg7(int x,int y,int dw,int dh,const char *s,unsigned long on,unsigned long off,int draw_it) {
+    static const unsigned char m[10]={0x3F,0x06,0x5B,0x4F,0x66,0x6D,0x7D,0x07,0x7F,0x6F};   /* bits: a b c d e f g */
+    int t=dh/9; if(t<2) t=2;
+    int x0=x, hh=(dh-t)/2;
+    for(;*s;s++) {
+        if(*s=='.') { if(draw_it) fill(x,y+dh-t,t,t,on); x+=t+3; continue; }
+        unsigned bits=(*s>='0'&&*s<='9')?m[*s-'0']:(*s=='-'?0x40:0);
+        if(draw_it) for(int k=0;k<7;k++) {
+            unsigned long col=(bits>>k)&1?on:off;
+            switch(k) {
+            case 0: fill(x+t,y,dw-2*t,t,col); break;                  /* a top */
+            case 1: fill(x+dw-t,y+t,t,hh-t,col); break;               /* b upper right */
+            case 2: fill(x+dw-t,y+hh+t,t,hh-t,col); break;            /* c lower right */
+            case 3: fill(x+t,y+2*hh,dw-2*t,t,col); break;             /* d bottom */
+            case 4: fill(x,y+hh+t,t,hh-t,col); break;                 /* e lower left */
+            case 5: fill(x,y+t,t,hh-t,col); break;                    /* f upper left */
+            case 6: fill(x+t,y+hh,dw-2*t,t,col); break;               /* g middle */
+            }
+        }
+        x+=dw+4;
+    }
+    return x-x0;
 }
 static double freq_at_x(int x,int left,int w) {
     double lo=center-span/2.0, hi=center+span/2.0;
@@ -1511,12 +1574,12 @@ static void draw_spectrum_cursor(int x,int y,int w,int h) {
     int tx=x_at_freq(tuned,x,w), bw=(int)lrint(PSK_BW/span*w);
     if(bw<3) bw=3;
     /* Cursor overlay only; the spectrum background is already cached. */
-    fill(tx-bw/2,y,bw,h,rgb(8,35,65));
+    fill(tx-bw/2,y,bw,h,c.accd);
     XSetForeground(dpy,gc,c.red); XDrawLine(dpy,win,gc,tx,y,tx,y+h-1);
-    XSetForeground(dpy,gc,c.cyan); XDrawLine(dpy,win,gc,tx-bw/2,y,tx-bw/2,y+h-1); XDrawLine(dpy,win,gc,tx+bw/2,y,tx+bw/2,y+h-1);
+    XSetForeground(dpy,gc,c.acc); XDrawLine(dpy,win,gc,tx-bw/2,y,tx-bw/2,y+h-1); XDrawLine(dpy,win,gc,tx+bw/2,y,tx+bw/2,y+h-1);
     char tag[64]; snprintf(tag,sizeof tag,"TUNE %.1f Hz",tuned);
     int tag_w=112, tag_x=spectrum_tag_x(x,w,tx);
-    fill(tag_x,y+7,tag_w,25,c.panel2); rect(tag_x,y+7,tag_w,25,c.cyan); txt(tag_x+7,y+24,tag,c.text);
+    fill(tag_x,y+7,tag_w,25,c.panel2); rect(tag_x,y+7,tag_w,25,c.acc); txt(tag_x+7,y+24,tag,c.text);
     last_spectrum_cursor_x=tx; last_spectrum_cursor_bw=bw;
 }
 
@@ -1562,15 +1625,12 @@ static void scope_update(void) {
                     scope_open=st.squelch_open; scope_coh=st.coherence; scope_afc=st.freq_hz-(double)atomic_load(&tune_req_mhz)/1000.0; } }
     pthread_mutex_unlock(&dec_mutex);
 }
-static unsigned long mixc(unsigned long a,unsigned long b,double t) {       /* colour blend, packed 0xRRGGBB */
-    int ar=(int)((a>>16)&255),ag=(int)((a>>8)&255),ab=(int)(a&255), br=(int)((b>>16)&255),bg=(int)((b>>8)&255),bb=(int)(b&255);
-    return rgb((unsigned)(ar+(br-ar)*t),(unsigned)(ag+(bg-ag)*t),(unsigned)(ab+(bb-ab)*t));
-}
+static unsigned long mixc(unsigned long a,unsigned long b,double t) { return mixc_(a,b,t); }
 static void draw_scope_pix(Pixmap pm,int w) {
     if(scope_n<2) return;
     const int S=84, x0=w-S-12, y0=12, cx=x0+S/2, cy=y0+S/2, R=S/2-8;
     XSetForeground(dpy,gc,c.black); XFillRectangle(dpy,pm,gc,x0,y0,(unsigned)S+1,(unsigned)S+32);
-    XSetForeground(dpy,gc,scope_open?c.cyan:c.grid); XDrawRectangle(dpy,pm,gc,x0,y0,(unsigned)S,(unsigned)S+32);
+    XSetForeground(dpy,gc,scope_open?c.acc:c.grid); XDrawRectangle(dpy,pm,gc,x0,y0,(unsigned)S,(unsigned)S+32);
     XSetForeground(dpy,gc,c.grid);
     XDrawLine(dpy,pm,gc,x0+3,cy,x0+S-3,cy); XDrawLine(dpy,pm,gc,cx,y0+3,cx,y0+S-3);
     for(int k=0;k<24;k++) { double a0=2*M_PI*k/24, a1=2*M_PI*(k+1)/24; XDrawLine(dpy,pm,gc,cx+(int)lrint(R*cos(a0)),cy+(int)lrint(R*sin(a0)),cx+(int)lrint(R*cos(a1)),cy+(int)lrint(R*sin(a1))); }
@@ -1599,14 +1659,14 @@ static void draw_waterfall_cursor(int x,int y,int w,int h) {
     if (bw<3) bw=3;
     XSetForeground(dpy,gc,c.red);
     XDrawLine(dpy,dst?dst:win,gc,x+tx,y,x+tx,y+h-1);
-    XSetForeground(dpy,gc,c.cyan);
+    XSetForeground(dpy,gc,c.acc);
     XDrawLine(dpy,dst?dst:win,gc,x+tx-bw/2,y,x+tx-bw/2,y+h-1);
     XDrawLine(dpy,dst?dst:win,gc,x+tx+bw/2,y,x+tx+bw/2,y+h-1);
     if(atomic_load(&afc_req) && atomic_load(&rx_open) && atomic_load(&tx_state)==0) {   /* where the AFC is actually locked */
         double fa=(double)atomic_load(&rx_freq_mhz)/1000.0;
         if(fabs(fa-tuned)>=0.5 && fa>=center-span/2 && fa<=center+span/2) {
             int ax=x_at_freq(fa,0,w);
-            XSetForeground(dpy,gc,c.yellow);
+            XSetForeground(dpy,gc,c.teal);
             XDrawLine(dpy,dst?dst:win,gc,x+ax,y,x+ax,y+h-1);
         }
     }
@@ -1685,14 +1745,17 @@ static void draw_waterfall(int x,int y,int w,int h) {
         }
     }
 
-    for (int i=0; i<=5; i++) {
+    for (int i=0; i<=5; i++) {                       /* time marks: short ticks on both edges, not lines across the signals */
         int yy=i*h/5;
-        XSetForeground(dpy,gc,c.grid);
-        XDrawLine(dpy,wf_pixmap,gc,0,yy,w,yy);
+        XSetForeground(dpy,gc,c.muted);
+        XDrawLine(dpy,wf_pixmap,gc,0,yy,7,yy); XDrawLine(dpy,wf_pixmap,gc,w-8,yy,w,yy);
+        if(i==0||i==5) continue;
         char t[16];
         snprintf(t,sizeof t,"%ds",i*10);
+        XSetForeground(dpy,gc,c.black);
+        XDrawString(dpy,wf_pixmap,gc,11,yy+5,t,(int)strlen(t));
         XSetForeground(dpy,gc,c.text);
-        XDrawString(dpy,wf_pixmap,gc,5,yy+13,t,(int)strlen(t));
+        XDrawString(dpy,wf_pixmap,gc,10,yy+4,t,(int)strlen(t));
     }
 
     XSetForeground(dpy,gc,c.grid);
@@ -1731,10 +1794,12 @@ static void draw_freq_scale(int x,int y,int w) {
         line(tx,y-1-len,tx,y-1,col);
         if (f%lab==0) {
             char t[16]; snprintf(t,sizeof t,"%d",f);
-            txt(tx-(int)strlen(t)*3,y-12,t,c.text);
+            txt(tx-tw(t)/2,y-10,t,f%(lab*5)==0||lab>=500?c.text:c.muted);
         }
     }
     line(x,y-1,x+w,y-1,c.grid);
+    { int mx=x_at_freq(tuned,x,w);                 /* tuning mark: a small amber pointer on the scale */
+      if(mx>=x&&mx<=x+w) for(int k=0;k<6;k++) fill(mx-5+k,y-7+k,11-2*k,1,c.acc); }
 }
 /* Audio menu: INPUT (RX) on the left, OUTPUT (TX) on the right. The first output row "Same as input" is the default. */
 #define AM_X 104
@@ -1745,11 +1810,11 @@ static int am_out_rows(void) { return 1+audio_out_count+(cfg_audio_out[0]&&audio
 static int am_height(void) { int r=audio_device_count>am_out_rows()?audio_device_count:am_out_rows(); return AM_TOP-AM_Y+r*25+6; }
 static void draw_audio_menu_overlay(void) {
     if (!audio_menu) return;
-    panel(AM_X,AM_Y,2*AM_CW,am_height(),c.panel2,c.cyan);
-    txt(AM_X+10,AM_Y+20,"INPUT (RX)",c.muted); txt(AM_X+AM_CW+10,AM_Y+20,"OUTPUT (TX)",c.muted);
+    panel(AM_X,AM_Y,2*AM_CW,am_height(),c.panel2,c.grid); fill(AM_X+10,AM_Y,64,3,c.acc);
+    txt_sp(AM_X+10,AM_Y+20,"INPUT (RX)",1,c.muted); txt_sp(AM_X+AM_CW+10,AM_Y+20,"OUTPUT (TX)",1,c.muted);
     line(AM_X+AM_CW,AM_Y+6,AM_X+AM_CW,AM_Y+am_height()-6,c.grid);
     for (int i=0; i<audio_device_count; i++) {
-        if (i == audio_device_selected) rfill(AM_X+4,AM_TOP+i*25,AM_CW-8,23,5,c.accd);
+        if (i == audio_device_selected) sel_row(AM_X+4,AM_TOP+i*25,AM_CW-8,23);
         char t[48]; snprintf(t,sizeof t,"%.42s",audio_labels[i]); txt(AM_X+10,AM_TOP+16+i*25,t,c.text);
     }
     int sel=cfg_audio_out[0]?audio_out_index():-1, ox=AM_X+AM_CW;
@@ -1759,7 +1824,7 @@ static void draw_audio_menu_overlay(void) {
         else if(r<=audio_out_count) snprintf(t,sizeof t,"%.42s",audio_out_labels[r-1]);
         else snprintf(t,sizeof t,"Not found: %.31s",cfg_audio_out);
         int on=(r==0&&!cfg_audio_out[0])||(r>=1&&r-1==sel)||(r>audio_out_count);
-        if(on) rfill(ox+4,AM_TOP+r*25,AM_CW-8,23,5,c.accd);
+        if(on) sel_row(ox+4,AM_TOP+r*25,AM_CW-8,23);
         txt(ox+10,AM_TOP+16+r*25,t,r>audio_out_count?c.yellow:c.text);
     }
 }
@@ -1787,38 +1852,48 @@ static void draw(void) {
     spectrum_full_redraw = 1;
     begin_buf(0,0,width,height); full_buf=1;      /* whole frame off-screen, one copy at the end: no flicker */
     fill(0,0,width,height,c.bg);
-    vgrad(0,0,width,36,24,33,46,14,20,29);
-    for(int gx=0;gx<width;gx+=6) { fill(gx,35,6,2,mixc(c.cyan,rgb(167,139,250),(double)gx/(double)(width>1?width:1))); }   /* accent line: cyan -> violet */
-    { char vt[16]; snprintf(vt,sizeof vt,"v%s",DP_VERSION); txt(width-14-tw(vt),24,vt,c.muted); }
-    rfill(14,9,6,18,2,c.cyan); rfill(22,14,6,13,2,c.green);                        /* little logo: two signal bars */
-    txt(38,24,"DigiPan",c.cyan); txt(38+tw("DigiPan")+6,24,"Next",c.text);
-    { int m_=atomic_load(&rx_mode), tn=tx_active(); unsigned long mc=m_==0?c.cyan:(m_==1?c.amber:rgb(232,121,249));
-      int cx=38+tw("DigiPan Next")+24;
-      chip(cx,7,mode_name(m_),mc,c.shade); cx+=tw(mode_name(m_))+20+8;
-      if(pskr_on&&pskrep_loc_valid(my_loc)) { chip(cx+tw("TX")+20+8+20,7,"PSKR",c.cyan,c.shade); }
-      if(tn) chip(cx,7,"TX",c.red,rgb(60,16,18)); else if(audio_pcm) chip(cx,7,"RX",c.green,rgb(14,48,30)); else chip(cx,7,"idle",c.muted,c.shade);
+    vgrad(0,0,width,35,30,32,36,20,21,24);
+    { char vt[16]; snprintf(vt,sizeof vt,"v%s",DP_VERSION); txt(width-14-tw(vt),23,vt,c.muted); }
+    { static const int bars[5]={6,12,18,10,4};                                   /* logo: a little signal on the band */
+      for(int i=0;i<5;i++) fill(14+i*5,26-bars[i],3,bars[i],i==2?c.acc:mixc_(c.panel2,c.acc,0.55)); }
+    int bx_=txt_sp(46,23,"DIGIPAN",2,c.acc); bx_=txt_sp(bx_+6,23,"NEXT",2,c.text);
+    fill(0,33,bx_+10,2,c.acc); fill(bx_+10,34,width-bx_-10,1,c.grid); fill(0,35,width,2,c.black);
+    { int m_=atomic_load(&rx_mode), tn=tx_active(); unsigned long mc=m_==0?c.acc:(m_==1?c.teal:rgb(232,121,249));
+      int cx=bx_+24;
+      cx+=chip(cx,6,mode_name(m_),mc,1)+8;
+      cx+=chip(cx,6,tn?"TX":"RX",tn?c.red:c.green,tn||audio_pcm)+8;
+      if(pskr_on&&pskrep_loc_valid(my_loc)) chip(cx,6,"PSKR",c.teal,1);
     }
-    fill(0,37,width,57,c.panel);
-    txt(16,63,"Audio input",c.muted); { char al[40]; snprintf(al,sizeof al,"%.34s",audio_labels[audio_device_selected]); button(104,43,260,32,audio_menu?"Select audio":(audio_pcm?al:"Choose audio input"),audio_menu); }
+    fill(0,37,width,57,c.panel); line(0,93,width,93,c.black);
+    txt_sp(16,63,"AUDIO",2,c.muted); { char al[40]; snprintf(al,sizeof al,"%.34s",audio_labels[audio_device_selected]); button(104,43,260,32,audio_menu?"Select audio":(audio_pcm?al:"Choose audio input"),audio_menu); }
     button(374,43,80,32,"Refresh",0);
     if(cfg_audio_out[0]) { int oi=audio_out_index(); char ol[80]; snprintf(ol,sizeof ol,oi>=0?"TX out: %.60s":"TX out: Not found: %.50s",oi>=0?audio_out_labels[oi]:cfg_audio_out); txt(104,89,ol,oi>=0?c.muted:c.yellow); }
     { char pb[32]; snprintf(pb,sizeof pb,"Colors: %s",wf_pal_name[wf_pal_idx]); button(470,43,116,32,pb,0); } { char mb[40]; snprintf(mb,sizeof mb,"Mode: %s",mode_name(atomic_load(&rx_mode))); button(596,43,150,32,mb,atomic_load(&rx_mode)!=0); }
-    button(770,43,140,32,"PSK Reporter",pskr_on);
-    txt(1000,63,"Tuning",c.muted); rfill(width-170,43,150,32,6,c.black); rborder(width-170,43,150,32,6,c.cyan);
-    char hz[40]; snprintf(hz,sizeof hz,"%.1f Hz",tuned); txt(width-170+(150-tw(hz))/2,65,hz,c.cyan);
+    toggle_btn(770,43,140,32,"PSK Reporter",pskr_on);
+    { /* tuning readout: amber seven-segment display, like the radio's VFO */
+      int lx=width-170; txt_sp(lx-tw("TUNE")-16,63,"TUNE",2,c.muted);
+      rfill(lx,43,150,32,4,rgb(22,17,9)); rborder(lx,43,150,32,4,c.accd);
+      char hz[24]; snprintf(hz,sizeof hz,"%6.1f",tuned);
+      int dw=11, dh=20, sw=seg7(0,0,dw,dh,hz,0,0,0);
+      seg7(lx+150-30-sw,49,dw,dh,hz,c.acc,rgb(44,34,18),1);
+      txt(lx+150-24,69,"Hz",mixc_(c.accd,c.acc,0.6)); }
     int left=48, plotw=width-66;
     int wy=112, wh=WF_H;
-    txt(12,wy+14,"0 s",c.muted); draw_freq_scale(left,wy,plotw); draw_waterfall(left,wy,plotw,wh);
-    int cy=wy+wh+8; fill(0,cy,width,CTRL_H,c.panel); line(0,cy,width,cy,c.grid);
-    char status[128]; snprintf(status,sizeof status,"Center %.0f Hz     Span %.0f Hz",center,span); txt(16,cy+26,status,c.muted);
-    { int maxc=(width-860-300)/7; if(maxc>0) { char rs[160]; snprintf(rs,sizeof rs,"%.*s",maxc,rig_status); txt(300,cy+26,rs,c.muted); } }
-    button(width-860,cy+5,90,31,"Auto RX",atomic_load(&auto_scan)&&atomic_load(&rx_mode)==0); button(width-760,cy+5,90,31,"Add ch",0); button(width-660,cy+5,90,31,"Macros",mac_dlg); draw_rig_button(width-560,cy+5,90,31); tx_button(width-460,cy+5,90,31); button(width-360,cy+5,90,31,atomic_load(&afc_req)?"AFC on":"AFC off",atomic_load(&afc_req)); button(width-260,cy+5,90,31,"SNAP",0); button(width-160,cy+5,90,31,"Auto TX",atomic_load(&tx_auto));
+    draw_freq_scale(left,wy,plotw); draw_waterfall(left,wy,plotw,wh);
+    int cy=wy+wh+8; fill(0,cy,width,CTRL_H,c.panel); line(0,cy,width,cy,c.grid); line(0,cy+CTRL_H-1,width,cy+CTRL_H-1,c.black);
+    { char v[32]; int x_=txt_sp(16,cy+25,"CENTER",1,c.muted)+6; snprintf(v,sizeof v,"%.0f",center); txt(x_,cy+25,v,c.text);
+      x_=txt_sp(x_+tw(v)+18,cy+25,"SPAN",1,c.muted)+6; snprintf(v,sizeof v,"%.0f Hz",span); txt(x_,cy+25,v,c.text); }
+    { int maxc=(width-860-300)/7; if(maxc>0) { char rs[160]; snprintf(rs,sizeof rs,"%.*s",maxc,rig_status); txt(300,cy+25,rs,c.muted); } }
+    toggle_btn(width-860,cy+5,90,31,"Auto RX",atomic_load(&auto_scan)&&atomic_load(&rx_mode)==0); button(width-760,cy+5,90,31,"Add ch",0); button(width-660,cy+5,90,31,"Macros",mac_dlg); draw_rig_button(width-560,cy+5,90,31); tx_button(width-460,cy+5,90,31); toggle_btn(width-360,cy+5,90,31,"AFC",atomic_load(&afc_req)); button(width-260,cy+5,90,31,"SNAP",0); toggle_btn(width-160,cy+5,90,31,"Auto TX",atomic_load(&tx_auto));
     int ty=cy+CTRL_H+8, th=height-ty-32; if(th<40)th=40;
     rfill(8,ty,width-16,th,8,c.black); rborder(8,ty,width-16,th,8,tx_active()?c.red:c.grid);
     draw_decode_text_line();
     draw_tx_line();
-    fill(0,height-25,width,25,c.panel); line(0,height-25,width,height-25,c.grid); { int m_=atomic_load(&rx_mode); char sb[64]; snprintf(sb,sizeof sb,"%s   |   %s baud",mode_name(m_),m_==1?"15.6":m_==2?"7.8":"31.25"); txt(14,height-8,sb,c.text); }
-    txt(250,height-8,audio_status,strncmp(audio_status,"Audio OK",8)==0?c.green:c.amber);
+    fill(0,height-25,width,25,c.shade); line(0,height-25,width,height-25,c.grid);
+    { int m_=atomic_load(&rx_mode); char sb[64]; snprintf(sb,sizeof sb,"%s baud",m_==1?"15.6":m_==2?"7.8":"31.25");
+      int x_=txt_sp(14,height-8,mode_name(m_),1,m_==0?c.acc:m_==1?c.teal:rgb(232,121,249))+10; txt(x_,height-8,sb,c.muted);
+      line(236,height-19,236,height-6,c.grid); }
+    { int ok=strncmp(audio_status,"Audio OK",8)==0; lamp(254,height-12,3,ok?c.green:c.amber,1); txt(266,height-8,audio_status,ok?c.text:c.amber); }
     { char sb[40]; snprintf(sb,sizeof sb,"%s decoder",mode_name(atomic_load(&rx_mode))); txt(width-190,height-8,sb,c.muted); }
     draw_audio_menu_overlay();
     draw_macro_bar();
@@ -1874,8 +1949,10 @@ static void draw_tx_line(void) {
 }
 static void tx_button(int x,int y,int w,int h) {
     int on=tx_active();
-    rfill(x,y,w,h,6,on?c.red:c.panel2); rborder(x,y,w,h,6,on?c.red:c.grid);
-    { const char *l=on?"TX ON":"TX"; txt(x+(w-tw(l))/2,y+h/2+5,l,on?rgb(255,255,255):c.text); }
+    if(on) { rfill(x,y+1,w,h,5,rgb(90,20,18)); rfill(x,y,w,h-1,5,c.red); }
+    else key_body(x,y,w,h,0);
+    { const char *l=on?"TX ON":"TX"; int t=tw(l), tx_=x+(w-t)/2+6;
+      lamp(tx_-10,y+h/2-1,3,on?rgb(255,236,230):c.red,on); txt(tx_,y+h/2+4,l,on?rgb(255,255,255):c.text); }
 }
 /* ---------- radio setup dialog ---------- */
 #define DLG_W 640
@@ -1936,13 +2013,13 @@ static void ed_click(char *f,int rx,int w) {
 }
 static int ed_mask=0;                                           /* 1: draw the text as stars (password) */
 static void edit_box(int x,int y,int w,int h,const char *s,int focus,unsigned long col) {
-    fill(x,y,w,h,c.black); rect(x,y,w,h,focus?c.cyan:c.grid);
+    rfill(x,y,w,h,4,c.black); rborder(x,y,w,h,4,focus?c.acc:c.grid);
     int cw=ed_cw(); size_t fit=(size_t)((w-12)/cw), n=strlen(s);
     size_t pos=ed_where(s), off=focus?ed_off(pos,fit):0;
     char t[200]; snprintf(t,sizeof t,"%.*s",(int)(fit<190?fit:190),s+(off<=n?off:n));
     if(ed_mask) for(char *q=t;*q;q++) *q='*';
     txt(x+6,y+h/2+5,t,col);
-    if(focus) { int cx=x+6+(int)(pos-off)*cw; line(cx,y+5,cx,y+h-5,c.cyan); }
+    if(focus) { int cx=x+6+(int)(pos-off)*cw; line(cx,y+5,cx,y+h-5,c.acc); }
 }
 static void field_box(int x,int y,int w,int h,const char *s,int focus) { edit_box(x,y,w,h,s,focus,c.text); }
 /* Redraw of an open dialog after a key/click: only the dialog rectangle is repainted, buffered off-screen (no flicker, the
@@ -1956,7 +2033,7 @@ static void dlg_redraw(int state_changed,void (*fn)(void),int h) {
 static void draw_rig_dialog(void) {
     if(!rig_dlg) return;
     int dx=(width-DLG_W)/2, dy=DLG_Y;
-    panel(dx,dy,DLG_W,DLG_H,c.panel2,c.cyan);
+    dlg_frame(dx,dy,DLG_W,DLG_H);
     txt(dx+20,dy+26,"Radio / CAT setup",c.text);
     txt(dx+DLG_W-250,dy+26,"Tab: next field   Esc: close",c.muted);
     txt(dx+20,dy+63,"Callsign",c.text); field_box(dx+90,dy+44,150,28,my_call,rig_focus==0);
@@ -1972,7 +2049,7 @@ static void draw_rig_dialog(void) {
         int i=rig_scroll+r; if(i>=rig_nvis) break;
         const RigModel *m=&rig_models[rig_vis[i]];
         int sel=(m->id==cfg_model);
-        if(sel) fill(dx+22,ly+2+r*22,596,22,rgb(20,82,145));
+        if(sel) sel_row(dx+22,ly+2+r*22,596,22);
         char row[120]; snprintf(row,sizeof row,"%5d  %s",m->id,m->name);
         txt(dx+30,ly+18+r*22,row,c.text);
     }
@@ -1982,7 +2059,7 @@ static void draw_rig_dialog(void) {
         fill(dx+612,ty,5,th,c.muted);
     }
     char sl[120]; snprintf(sl,sizeof sl,"Selected: %s",cfg_model>0?cfg_model_name:"(none)");
-    txt(dx+20,dy+340,sl,c.cyan);
+    txt(dx+20,dy+340,sl,c.acc);
     txt(dx+20,dy+371,"Port",c.text); field_box(dx+60,dy+352,300,28,cfg_port,rig_focus==2);
     button(dx+370,dy+352,60,28,"Next",0);
     txt(dx+450,dy+371,"Baud",c.text);
@@ -1990,7 +2067,7 @@ static void draw_rig_dialog(void) {
     txt(dx+20,dy+407,"PTT",c.text);
     for(int i=0;i<4;i++) button(dx+60+i*62,dy+388,58,28,ptt_names[i],cfg_ptt==i);
     txt(dx+320,dy+407,"Keep on",c.text);
-    button(dx+390,dy+388,90,28,"DTR +V",cfg_force_dtr&&cfg_ptt!=3); button(dx+490,dy+388,90,28,"RTS +V",cfg_force_rts&&cfg_ptt!=2);
+    toggle_btn(dx+390,dy+388,90,28,"DTR +V",cfg_force_dtr&&cfg_ptt!=3); toggle_btn(dx+490,dy+388,90,28,"RTS +V",cfg_force_rts&&cfg_ptt!=2);
     int maxc=(DLG_W-40)/7; char st[200]; snprintf(st,sizeof st,"%.*s",maxc,rig_status);
     txt(dx+20,dy+438,st,strstr(rig_status,"FAIL")?c.red:strstr(rig_status,"OK")?c.green:(strstr(rig_status,"fail")||strstr(rig_status,"not")||strstr(rig_status,"Select")||strstr(rig_status,"Stop")||strstr(rig_status,"needs")||strstr(rig_status,"cannot"))?c.yellow:c.text);
     int busy=atomic_load(&rig_busy);
@@ -2060,7 +2137,7 @@ static void rig_dlg_key(KeySym ks,const char *kb,int kl) {
     }
     if(rig_focus==1&&chg) { rig_scroll=0; rig_refilter(); }
 }
-static void draw_rig_button(int x,int y,int w,int h) { button(x,y,w,h,"Radio",rig_enabled); }
+static void draw_rig_button(int x,int y,int w,int h) { toggle_btn(x,y,w,h,"Radio",rig_enabled); }
 /* ---------- macros (F1..F8) ---------- */
 #define DLG_MH 420
 static void mac_defaults(void) {
@@ -2114,9 +2191,11 @@ static void draw_macro_bar(void) {
     fill(8,by-4,width-16,MB_H+8,c.panel);
     int bw=mac_btn_w();
     for(int i=0;i<NMAC;i++) {
-        int x=14+i*(bw+4); char t[40]; int fit=(bw-12)/7; if(fit<2) fit=2;
-        snprintf(t,sizeof t,"F%d %.*s",i+1,fit>4?fit-3:1,mac_label[i]);
-        button(x,by,bw,MB_H,t,0);
+        int x=14+i*(bw+4); char k[4], t[40]; int fit=(bw-12)/7; if(fit<2) fit=2;
+        snprintf(k,sizeof k,"F%d",i+1); snprintf(t,sizeof t,"%.*s",fit>4?fit-3:1,mac_label[i]);
+        button(x,by,bw,MB_H,"",0);                                            /* key cap: F-number in amber, then the label */
+        int kw=tw(k), lw=tw(t), x_=x+(bw-kw-6-lw)/2; if(x_<x+6) x_=x+6;
+        txt(x_,by+MB_H/2+4,k,c.acc); txt(x_+kw+6,by+MB_H/2+4,t,c.text);
     }
 }
 /* returns 1 if the click was consumed */
@@ -2144,12 +2223,12 @@ static char *mac_field(size_t *max) {
 static void draw_mac_dialog(void) {
     if(!mac_dlg) return;
     int dx=(width-DLG_W)/2, dy=DLG_Y;
-    panel(dx,dy,DLG_W,DLG_MH,c.panel2,c.cyan);
+    dlg_frame(dx,dy,DLG_W,DLG_MH);
     txt(dx+20,dy+26,"Macros (F1-F8)",c.text);
     txt(dx+DLG_W-330,dy+26,"Tab: next field   Esc: close",c.muted);
     for(int i=0;i<NMAC;i++) {
         int y=dy+38+i*24;
-        if(i==mac_sel) fill(dx+20,y,600,23,rgb(20,82,145));
+        if(i==mac_sel) sel_row(dx+20,y,600,23);
         char row[160]; snprintf(row,sizeof row,"F%d  %-10.10s %.70s",i+1,mac_label[i],mac_text[i]);
         txt(dx+28,y+16,row,c.text);
     }
@@ -2223,10 +2302,10 @@ static char *pk_field(size_t *mx) {
 static void draw_pk_dialog(void) {
     if(!pk_dlg) return;
     int dx=(width-DLG_W)/2, dy=DLG_Y;
-    panel(dx,dy,DLG_W,PK_H,c.panel2,c.cyan);
+    dlg_frame(dx,dy,DLG_W,PK_H);
     txt(dx+20,dy+26,"PSK Reporter",c.text);
     txt(dx+DLG_W-250,dy+26,"Tab: next field   Esc: close",c.muted);
-    button(dx+20,dy+44,170,28,pskr_on?"Upload spots: ON":"Upload spots: OFF",pskr_on);
+    toggle_btn(dx+20,dy+44,170,28,"Upload spots",pskr_on);
     { int q=0,sent=0; time_t lt=0; char st[100]; pskrep_stats(pskr,&q,&sent,&lt,st,sizeof st);
       char ln[160]; snprintf(ln,sizeof ln,"sent %d, queued %d - %.60s",sent,q,st); { size_t ll=strlen(ln); while(ll>3 && tw(ln)>DLG_W-100-8-205) ln[--ll]=0; } txt(dx+205,dy+63,ln,c.muted); }
     button(dx+DLG_W-100,dy+44,80,28,"Close",1);
@@ -2238,7 +2317,7 @@ static void draw_pk_dialog(void) {
         rig_enabled?"Dial frequency is read from the radio (CAT). Reports are sent in BPSK31 mode only.":"No CAT: enter the dial frequency (MHz, USB) above. Reports are sent in BPSK31 mode only.";
       txt(dx+20,dy+176,w,pskrep_loc_valid(my_loc)?c.muted:c.amber); }
     line(dx+20,dy+190,dx+DLG_W-20,dy+190,c.grid);
-    txt(dx+20,dy+212,"Who heard me",c.cyan);
+    txt(dx+20,dy+212,"Who heard me",c.acc);
     button(dx+130,dy+196,90,26,"Refresh",0);
     { char rb[24]; snprintf(rb,sizeof rb,"last %d min",pk_mins[pk_range]); button(dx+230,dy+196,110,26,rb,0); }
     pthread_mutex_lock(&pk_mu);
@@ -2602,12 +2681,12 @@ static int log_bar_y(void) { return height-102; }
 static void draw_log_bar_impl(void) {
     int ly=log_bar_y(), ty=ly+LB_H/2+5;
     fill(8,ly-4,width-16,LB_H+8,c.panel);
-    txt(14,ty,"Call",c.text);   log_box(0,44,ly,104,LB_H);
-    txt(156,ty,"Name",c.text);  log_box(1,194,ly,96,LB_H);
-    txt(298,ty,"QTH",c.text);   log_box(2,328,ly,110,LB_H);
-    txt(446,ty,"S",c.text);     log_box(3,458,ly,36,LB_H);
-    txt(502,ty,"R",c.text);     log_box(4,514,ly,36,LB_H);
-    txt(558,ty,"MHz",c.text);   log_box(5,588,ly,76,LB_H);
+    txt(14,ty,"Call",c.muted);   log_box(0,44,ly,104,LB_H);
+    txt(156,ty,"Name",c.muted);  log_box(1,194,ly,96,LB_H);
+    txt(298,ty,"QTH",c.muted);   log_box(2,328,ly,110,LB_H);
+    txt(446,ty,"S",c.muted);     log_box(3,458,ly,36,LB_H);
+    txt(502,ty,"R",c.muted);     log_box(4,514,ly,36,LB_H);
+    txt(558,ty,"MHz",c.muted);   log_box(5,588,ly,76,LB_H);
     int room=(width-330-672)/7;
     if(room>8) {
         char info[160]; unsigned long col=c.muted;
@@ -2732,7 +2811,7 @@ static int rx_click_call(int ci,int x) {
 static void draw_lk_dialog(void) {
     if(!lk_dlg) return;
     int dx=(width-DLG_W)/2, dy=DLG_Y;
-    panel(dx,dy,DLG_W,LK_H,c.panel2,c.cyan);
+    dlg_frame(dx,dy,DLG_W,LK_H);
     txt(dx+20,dy+26,"Callsign lookup (HamQTH)",c.text);
     txt(dx+DLG_W-250,dy+26,"Tab: next field   Esc: close",c.muted);
     txt(dx+20,dy+60,"Looks up name and QTH of the other station in the free HamQTH callbook.",c.text);
@@ -2740,7 +2819,7 @@ static void draw_lk_dialog(void) {
     txt(dx+20,dy+119,"User",c.text);     field_box(dx+110,dy+100,200,28,hq_user,lk_focus==0);
     txt(dx+20,dy+159,"Password",c.text); ed_mask=1; field_box(dx+110,dy+140,360,28,hq_pass,lk_focus==1); ed_mask=0;
     txt(dx+330,dy+119,hq_user[0]?"":"(empty: your callsign)",c.muted);
-    button(dx+20,dy+184,270,28,hq_auto?"Auto lookup on click: ON":"Auto lookup on click: OFF",hq_auto);
+    toggle_btn(dx+20,dy+184,270,28,"Auto lookup on click",hq_auto);
     button(dx+300,dy+184,120,28,atomic_load(&hq_busy)?"Looking up...":"Lookup now",0);
     button(dx+430,dy+184,80,28,"Close",1);
     char m[120]; pthread_mutex_lock(&hq_mu); snprintf(m,sizeof m,"%s",hq_msg); pthread_mutex_unlock(&hq_mu);
@@ -2775,13 +2854,13 @@ static void lk_dlg_key(KeySym ks,const char *kb,int kl) {
 static void draw_log_dialog(void) {
     if(!log_dlg) return;
     int dx=(width-DLG_W)/2, dy=DLG_Y;
-    panel(dx,dy,DLG_W,DLG_LH,c.panel2,c.cyan);
+    dlg_frame(dx,dy,DLG_W,DLG_LH);
     char h[200]; snprintf(h,sizeof h,"QSO log - %d QSOs   (%.60s)",nqso,log_path); txt(dx+20,dy+26,h,c.text);
     txt(dx+20,dy+52,"Date       UTC    Call        Band  RST      Name         QTH",c.muted);
     for(int r=0;r<LROWS;r++) {
         int k=nqso-1-(log_scroll+r); if(k<0) break;
         const Qso *q=&qsos[k]; int y=dy+58+r*24;
-        if(log_scroll+r==log_sel) fill(dx+20,y,600,23,rgb(20,82,145));
+        if(log_scroll+r==log_sel) sel_row(dx+20,y,600,23);
         char row[200], d[12]="", tm[8]="";
         if(strlen(q->date)==8) snprintf(d,sizeof d,"%.4s-%.2s-%.2s",q->date,q->date+4,q->date+6);
         if(strlen(q->time_on)>=4) snprintf(tm,sizeof tm,"%.2s:%.2s",q->time_on,q->time_on+2);
@@ -2840,10 +2919,10 @@ static void draw_decode_text_line_impl(void) {
     for(int r=0;r<rows;r++) {
         int ci=order[first+r], y=ty+7+r*22;
         int op=atomic_load(&chans[ci].open);
-        if(ci==act&&n>1) fill(14,y,width-28,22,rgb(12,34,62));
+        if(ci==act&&n>1) { fill(14,y,width-28,22,mixc_(c.black,c.acc,0.12)); fill(14,y,2,22,c.acc); }
         char head[48];
         if(ci==act&&atomic_load(&tx_state)!=0) { snprintf(head,sizeof head,"%d TX %7.1f",ci+1,(double)atomic_load(&tune_req_mhz)/1000.0); txt(20,y+16,head,c.red); }
-        else { snprintf(head,sizeof head,"%d %s %7.1f",ci+1,op?"RX":"rx",(double)atomic_load(&chans[ci].freq_mhz)/1000.0); txt(20,y+16,head,op?c.cyan:c.muted);
+        else { snprintf(head,sizeof head,"%d %s %7.1f",ci+1,op?"RX":"rx",(double)atomic_load(&chans[ci].freq_mhz)/1000.0); txt(20,y+16,head,op?c.acc:c.muted);
                if(atomic_load(&rx_mode)&&op) { char sn[24]; snprintf(sn,sizeof sn,"%+.0f dB",(double)atomic_load(&chans[ci].dx_snr10)/10.0); txt(width-170,y+16,sn,c.yellow); } }
         const char *tx=tails[r];
         txt(150,y+16,(!tx[0]&&n==1)?waiting:tx,c.green);
