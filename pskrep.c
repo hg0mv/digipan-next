@@ -21,7 +21,7 @@
 #undef pclose
 #define pclose dp_pclose
 #define getpid _getpid
-#define nanosleep(a,b) (Sleep((DWORD)((a)->tv_sec*1000+(a)->tv_nsec/1000000)),0)
+#define nanosleep(a,b) __extension__({ Sleep((DWORD)((a)->tv_sec*1000+(a)->tv_nsec/1000000)); 0; })
 #else
 #include <netdb.h>
 #endif

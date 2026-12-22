@@ -12,5 +12,5 @@ Planned work, without dates or a fixed order. Ideas and test reports are welcome
 - [ ] End the transmission cleanly on Esc (it currently stops abruptly)
 
 ## Maintenance
-- [ ] Clean up the compiler warnings
+- [x] Clean up the compiler warnings
 - [ ] Build the Windows zip with Hamlib in CI
