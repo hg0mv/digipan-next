@@ -1221,11 +1221,19 @@ static void update_spectrum_cache(void) {
 #define SC_HI_HZ 3000.0
 #define SC_HB 5                      /* boxcar half width in bins (3.9 Hz each) */
 #define SC_MAX_AUTO 6
+#define SC_LOC 64                    /* local noise window: +-64 bins (250 Hz) */
 static double sc_avg[FFT_N/2+1]; static int sc_have=0, sc_tick=0;
 static struct { double f, until; } sc_black[16]; static int sc_nblack=0;
 static struct { double f; int hits, seen; } sc_cand[8]; static int sc_ncand=0;
 static int sc_cmp(const void *a,const void *b) { double x=*(const double*)a, y=*(const double*)b; return x<y?-1:x>y; }
 static double sc_binhz(void) { return (double)AUDIO_RATE/(double)FFT_N; }
+/* Noise level around bin k (60th percentile). The global floor alone is not enough: with a receiver filter narrower than
+ * the searched band it comes from the empty stopband, and then the plain noise inside the passband looks like a signal. */
+static double sc_local(const double *B,int k,int lo,int hi) {
+    double v[2*SC_LOC+1]; int a=k-SC_LOC<lo?lo:k-SC_LOC, b=k+SC_LOC>hi?hi:k+SC_LOC, n=b-a+1;
+    memcpy(v,B+a,sizeof(double)*(size_t)n); qsort(v,(size_t)n,sizeof(double),sc_cmp);
+    return v[n*3/5];
+}
 static int sc_blacklisted(double f,double now) { for(int i=0;i<sc_nblack;i++) if(now<sc_black[i].until&&fabs(sc_black[i].f-f)<25.0) return 1; return 0; }
 static void sc_blacklist(double f,double now) {
     int k=-1; for(int i=0;i<sc_nblack;i++) if(now>=sc_black[i].until) { k=i; break; }
@@ -1265,6 +1273,7 @@ static void sc_run(void) {
         if(B[k]<=thr) continue;
         int ismax=1; for(int j=k-2*SC_HB;j<=k+2*SC_HB&&ismax;j++) { if(j<lo||j>hi||j==k) continue; if(B[j]>B[k]||(B[j]==B[k]&&j<k)) ismax=0; }
         if(!ismax) continue;
+        if(B[k]<=sc_local(B,k,lo,hi)*pow(10.0,0.45)) continue;             /* and +4.5 dB over its own surroundings */
         double sw=0,sk=0; for(int j=k-SC_HB;j<=k+SC_HB;j++) { sw+=sc_avg[j]; sk+=sc_avg[j]*j; }
         double f=sk/sw*bh;
         if(f<SC_LO_HZ||f>SC_HI_HZ||sc_blacklisted(f,now)) continue;

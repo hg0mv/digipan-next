@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- **Auto RX** no longer opens channels on plain noise when the receiver filter is narrower than 500-3000 Hz: a candidate must also stand out from the noise within 250 Hz around it.
 - No compiler warnings on the Linux and Windows builds; removed the unused spectrum view code.
 - Windows: fixed a link error with the MinGW-w64 of Ubuntu 24.04.
 
