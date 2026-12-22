@@ -1,4 +1,4 @@
-# DigiPan Next 0.5 – Telepítési útmutató (Ubuntu / Debian)
+# DigiPan Next 0.6 – Telepítési útmutató (Ubuntu / Debian)
 
 ## 1. Szükséges csomagok
 ```
@@ -10,12 +10,12 @@ sudo apt install build-essential libx11-dev libasound2-dev libhamlib-utils curl
 
 ## 2. Fordítás és telepítés
 ```
-tar xzf digipan-next-0.5.tar.gz
-cd digipan-next-0.5
+tar xzf digipan-next-0.6.tar.gz
+cd digipan-next-0.6
 make                 # létrejön a ./digipan
 sudo make install    # opcionális: /usr/local/bin/digipan
 ```
-Eltávolítás: `sudo make uninstall`. A fordításkor két figyelmeztetés (misleading indentation, draw_spectrum) ártalmatlan.
+Eltávolítás: `sudo make uninstall`. A fordításkor megjelenő figyelmeztetések (misleading indentation, draw_spectrum, format-truncation) ártalmatlanok.
 
 ## 3. Indítás
 ```

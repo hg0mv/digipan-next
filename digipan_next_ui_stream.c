@@ -48,7 +48,7 @@
 #include "pskdx.h"
 #include "pskrep.h"
 #include "lookup.h"
-#define DP_VERSION "0.5"
+#define DP_VERSION "0.6"
 #include <errno.h>
 #ifdef _WIN32
 /* ---- Windows: map the few POSIX calls the program uses ---- */

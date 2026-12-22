@@ -240,10 +240,10 @@ int pskrep_heard(const char *call, int minutes, const char *contact, pskrep_hit 
     const char *over = getenv("DIGIPAN_PSKR_CMD");
     if (over) snprintf(cmd, sizeof cmd, "%s", over);
 #ifdef _WIN32
-    else snprintf(cmd, sizeof cmd, "curl.exe -sS --compressed --max-time 25 -A \"DigiPanNext/0.5\" \"https://retrieve.pskreporter.info/query?senderCallsign=%s&flowStartSeconds=-%d&rronly=1&rptlimit=300%s\"", c, minutes * 60, ct);
+    else snprintf(cmd, sizeof cmd, "curl.exe -sS --compressed --max-time 25 -A \"DigiPanNext/0.6\" \"https://retrieve.pskreporter.info/query?senderCallsign=%s&flowStartSeconds=-%d&rronly=1&rptlimit=300%s\"", c, minutes * 60, ct);
     FILE *f = popen(cmd, "r"); if (!f) { snprintf(err, errn, "cannot run curl.exe (needs Windows 10+)"); return -1; }
 #else
-    else snprintf(cmd, sizeof cmd, "curl -sS --compressed --max-time 25 -A 'DigiPanNext/0.5' 'https://retrieve.pskreporter.info/query?senderCallsign=%s&flowStartSeconds=-%d&rronly=1&rptlimit=300%s' 2>&1", c, minutes * 60, ct);
+    else snprintf(cmd, sizeof cmd, "curl -sS --compressed --max-time 25 -A 'DigiPanNext/0.6' 'https://retrieve.pskreporter.info/query?senderCallsign=%s&flowStartSeconds=-%d&rronly=1&rptlimit=300%s' 2>&1", c, minutes * 60, ct);
     FILE *f = popen(cmd, "r"); if (!f) { snprintf(err, errn, "cannot run curl (sudo apt install curl)"); return -1; }
 #endif
     size_t cap = 1 << 20, len = 0; char *buf = malloc(cap); if (!buf) { pclose(f); return -1; }

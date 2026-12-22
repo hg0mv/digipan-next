@@ -1,4 +1,4 @@
-# DigiPan Next 0.5 – Windows
+# DigiPan Next 0.6 – Windows
 
 ## What you get
 - `digipan.exe` – the program (a single file, no installation, no DLLs needed).
