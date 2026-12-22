@@ -52,7 +52,7 @@
 #include "txlevel.h"
 #include "worldmap.h"
 #include "scope.h"
-#define DP_VERSION "0.6"
+#define DP_VERSION "0.7"
 #include <errno.h>
 #ifdef _WIN32
 /* ---- Windows: map the few POSIX calls the program uses ---- */

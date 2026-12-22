@@ -1,8 +1,8 @@
 #include <windows.h>
 IDI_ICON1 ICON "digipan.ico"
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,6,0,0
- PRODUCTVERSION 0,6,0,0
+ FILEVERSION 0,7,0,0
+ PRODUCTVERSION 0,7,0,0
  FILEFLAGSMASK 0x3fL
  FILEOS VOS_NT_WINDOWS32
  FILETYPE VFT_APP
@@ -12,12 +12,12 @@ BEGIN
     BLOCK "040904b0"
     BEGIN
       VALUE "FileDescription", "DigiPan Next - BPSK31 / PskDX transceiver"
-      VALUE "FileVersion", "0.6"
+      VALUE "FileVersion", "0.7"
       VALUE "InternalName", "digipan"
       VALUE "LegalCopyright", "GPL-3.0-or-later"
       VALUE "OriginalFilename", "digipan.exe"
       VALUE "ProductName", "DigiPan Next"
-      VALUE "ProductVersion", "0.6"
+      VALUE "ProductVersion", "0.7"
     END
   END
   BLOCK "VarFileInfo"

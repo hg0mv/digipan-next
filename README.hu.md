@@ -1,4 +1,4 @@
-# DigiPan Next 0.6 (magyar / bilingual)
+# DigiPan Next 0.7 (magyar / bilingual)
 
 [English README](README.md)
 
@@ -27,12 +27,11 @@ Konfig: `~/.config/digipan/config`, napló / log: `~/digipan_log.adi` (ADIF).
 
 **Windows:** kész `digipan.exe` + Hamlib a külön zipben, leírás: WINDOWS.md. / **Windows:** ready-made `digipan.exe` + Hamlib in the separate zip, see WINDOWS.md. Forrásból / from source: `make windows`.
 
-## Újdonságok a 0.6-ban / What's new in 0.6
-- **Külön TX hangkimenet**: az *Audio input* menüben **OUTPUT (TX)** oszlop. / **Separate TX audio output**: an OUTPUT (TX) column in the *Audio input* menu.
-- **Független PTT és CAT**: PTT VOX, CAT, RTS vagy DTR vonallal; **Test PTT (1 s)** gomb; **Keep on DTR/RTS** az ezekről a vonalakról táplált illesztőkhöz. / **PTT and CAT are independent**: PTT by VOX, CAT, RTS or DTR; **Test PTT (1 s)**; **Keep on DTR/RTS** for interfaces powered from those lines.
-- **SNAP** gomb: a vízesés képét BMP fájlba menti a saját mappádba. / **SNAP** button: saves the waterfall picture as a BMP file in your home folder.
-- **Új, „előlap” megjelenés**: borostyánszínű frekvenciakijelző, állapotlámpák. / **New "front panel" look**: amber frequency display, status lamps.
-- A teljes újrarajzolás már nem villog. Minden változás: CHANGELOG.md. / No more flicker on full redraws. All changes: CHANGELOG.md.
+## Újdonságok a 0.7-ben / What's new in 0.7
+- **TX level** gomb: az adás hangszintjét úgy állítja be, hogy a rádió ALC-je ne szabályozzon, automatikusan (CAT kell hozzá) vagy csúszkával. / **TX level** button: sets the transmit audio level so that the ALC does not act, automatically (needs CAT) or with a slider.
+- **Map** a téged halló állomásokról a PSK Reporter ablakban: a program saját, offline térképe. / **Map** of the stations that heard you: the program's own offline map.
+- **Felület mérete**: a **Size** gomb 100 % és 150 % között vált. / **Interface size**: the **Size** button switches between 100 % and 150 %.
+- Az **Auto RX** szűk vevőszűrőnél már nem nyit csatornát puszta zajra; a fázisszkóp és a Lookup ablak javítása. Minden változás: CHANGELOG.md. / **Auto RX** no longer opens channels on plain noise; phase scope and Lookup window fixes.
 
 ## Használat röviden / Quick start
 1. Hangbemenet kiválasztása (felül), vízesésre kattintva hangolás.

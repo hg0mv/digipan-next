@@ -41,6 +41,13 @@ On Esc a PskDX transmission stops abruptly; no automatic channel search for PskD
 - [ ] Include the Windows version, the audio device name and the COM port type (Silicon Labs, FTDI…) in your feedback
 
 
+## New in 0.7: TX level, map, interface size
+- [ ] TX level, Automatic (CAT): stops below the point where the ALC acts; Apply keeps the level after restart
+- [ ] TX level, Manual: the slider changes the level while the tone is on; Esc stops the tone
+- [ ] Map: live "Who heard me" results appear; hover, zoom, drag and Fit work
+- [ ] Size button: 100 % and 150 % both fit your screen
+- [ ] Auto RX with a narrow receiver filter: no channels on plain noise
+
 ## New in 0.6: audio output, PTT and CAT
 - [ ] *Audio input* menu: the OUTPUT (TX) column lists the playback devices; Linux: HDMI is not in the INPUT column
 - [ ] Same as input: TX goes to the same sound card as before; a chosen output is used for TX and shown as "TX out: …"; it survives a restart
