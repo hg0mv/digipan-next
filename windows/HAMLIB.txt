@@ -1,0 +1,4 @@
+Unmodified Hamlib 4.6.5 for Windows (64 bit), as published by the Hamlib project.
+Used only by DigiPan Next to control the radio (rigctl.exe lists the radio models, rigctld.exe runs the CAT/PTT link).
+Licenses: see COPYING.LIB.txt (LGPL) and LICENSE.txt in this folder.
+Source code, newer versions: https://hamlib.github.io/  https://github.com/Hamlib/Hamlib/releases/tag/4.6.5

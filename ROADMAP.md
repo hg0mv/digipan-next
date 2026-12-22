@@ -14,4 +14,4 @@ Planned work, without dates or a fixed order. Ideas and test reports are welcome
 
 ## Maintenance
 - [x] Clean up the compiler warnings
-- [ ] Build the Windows zip with Hamlib in CI
+- [x] Build the Windows zip with Hamlib in CI

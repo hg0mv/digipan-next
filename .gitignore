@@ -1,6 +1,7 @@
 digipan
 digipan.exe
 digipan_rc.o
+dist/
 tools/pskdx_test
 tools/pskrep_test
 *.o

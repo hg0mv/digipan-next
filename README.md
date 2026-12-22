@@ -23,7 +23,7 @@ Needs: gcc, make, libx11-dev, libasound2-dev. At runtime: `hamlib` (rigctl, rigc
 Options: `-c CALL`, `-l logfile`, `-r host:port|none` (external rigctld; `none` = no PTT control).
 Config: `~/.config/digipan/config`, log: `~/digipan_log.adi` (ADIF).
 
-**Windows:** a ready-made `digipan.exe` plus Hamlib come in separate zips, see WINDOWS.md. From source: `make windows`.
+**Windows:** the release zip contains `digipan.exe` and Hamlib, see WINDOWS.md. From source: `make windows`.
 
 ## What's new in 0.7
 - **TX level** button: sets the transmit audio level so that the radio's ALC does not act, automatically (needs CAT) or with a slider.
