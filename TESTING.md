@@ -26,6 +26,7 @@ On Esc a PskDX transmission stops abruptly; no automatic channel search for PskD
 - [ ] After a few minutes, do your reports appear on the analysis page (https://pskreporter.info/cgi-bin/psk-analysis.pl)? Correct callsign, frequency (dial + audio frequency), SNR?
 - [ ] In live operation (pskrtest=0) do you show up as a receiver on the pskreporter.info map?
 - [ ] Who heard me: does the list appear, are the distances realistic?
+- [ ] Who heard me → Map: are the dots in the right place? Zoom, drag, world map, Esc; on Windows too
 - [ ] Wrong callsigns (caused by badly decoded text)? Tell us what they looked like.
 
 

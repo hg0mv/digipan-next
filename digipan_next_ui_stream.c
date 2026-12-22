@@ -50,6 +50,7 @@
 #include "lookup.h"
 #include "uiscale.h"
 #include "txlevel.h"
+#include "worldmap.h"
 #define DP_VERSION "0.6"
 #include <errno.h>
 #ifdef _WIN32
@@ -1841,6 +1842,9 @@ static void ui_toggle_size(void) {
     ui_hints(); XResizeWindow(dpy,win,(unsigned)ui_s(w),(unsigned)ui_s(h));
     draw();
 }
+static void draw_map(void);
+static int map_on=0;                 /* the "who heard me" map covers the whole window */
+static void draw_map(void);
 static void draw(void) {
     begin_buf(0,0,width,height); full_buf=1;      /* whole frame off-screen, one copy at the end: no flicker */
     fill(0,0,width,height,c.bg);
@@ -1898,6 +1902,7 @@ static void draw(void) {
     draw_pk_dialog();
     draw_lk_dialog();
     draw_lvl_dialog();
+    if(map_on) draw_map();
     full_buf=0; end_buf();
     XFlush(dpy);
 }
@@ -2258,7 +2263,8 @@ static void mac_dlg_key(KeySym ks,const char *kb,int kl) {
 }
 /* ---------- PSK Reporter: upload of heard stations + "who heard me" ---------- */
 static int is_callsign(const char *w);
-static pskrep_hit pk_hits[60]; static int pk_nh=0; static char pk_msg[120]="Press Refresh";
+#define PK_MAX 300
+static pskrep_hit pk_hits[PK_MAX]; static int pk_nh=0; static char pk_msg[120]="Press Refresh";
 static pthread_mutex_t pk_mu=PTHREAD_MUTEX_INITIALIZER;
 static atomic_int pk_busy=0, pk_done=0; static time_t pk_last=0;
 static const int pk_mins[4]={30,60,180,360};
@@ -2270,8 +2276,8 @@ static void pskr_apply(void) {
 }
 static void *pk_thread(void *unused) {
     (void)unused;
-    pskrep_hit tmp[60]; char err[100]="";
-    int n=pskrep_heard(my_call,pk_mins[pk_range],pk_contact,tmp,60,err,sizeof err);
+    pskrep_hit tmp[PK_MAX]; char err[100]="";
+    int n=pskrep_heard(my_call,pk_mins[pk_range],pk_contact,tmp,PK_MAX,err,sizeof err);
     pthread_mutex_lock(&pk_mu);
     if(n>=0) { memcpy(pk_hits,tmp,sizeof(pskrep_hit)*(size_t)n); pk_nh=n; snprintf(pk_msg,sizeof pk_msg,"%d report(s) in the last %d min",n,pk_mins[pk_range]); }
     else snprintf(pk_msg,sizeof pk_msg,"%.110s",err);
@@ -2317,6 +2323,7 @@ static void draw_pk_dialog(void) {
     pthread_mutex_lock(&pk_mu);
     { char m[130]; snprintf(m,sizeof m,"%.100s",pk_msg); { size_t ml=strlen(m); while(ml>3 && tw(m)>DLG_W-350-20) m[--ml]=0; }
       txt(dx+350,dy+214,m,atomic_load(&pk_busy)?c.yellow:c.muted); }
+    button(dx+DLG_W-100,dy+228,80,24,"Map",0);
     txt(dx+20,dy+244,"UTC    Station       Loc      km    SNR   kHz",c.muted);
     double la0=0,lo0=0; int mine=pskrep_loc_ll(my_loc,&la0,&lo0);
     for(int i=0;i<pk_nh&&i<10;i++) {
@@ -2331,10 +2338,175 @@ static void draw_pk_dialog(void) {
     pthread_mutex_unlock(&pk_mu);
 }
 static void pk_dlg_close(void) { pk_dlg=0; rig_cfg_save(); }
+/* ---------- map of the stations that heard me: a full window view above the PSK Reporter window ---------- */
+#define MAP_TOP 42
+#define MAP_BOT 24
+#define EARTH_KM 6371.0
+static int map_world=0, map_touched=0, map_drag=0, map_dirty=0;
+static double map_z=100, map_cx=0, map_cy=0;              /* pixels per radian, plane point in the middle of the view */
+static int map_mx=-1, map_my=-1, map_px, map_py;          /* pointer, last drag position */
+typedef struct { pskrep_hit h; double x, y, km, brg; int sx, sy; } MapSt;
+static MapSt map_st[PK_MAX]; static int map_ns=0, map_noloc=0, map_hover=-1;
+static int map_near(int x,int y) {                        /* the station under the pointer, -1 if none */
+    int hit=-1; double best=9;
+    for(int i=0;i<map_ns;i++) { double d=hypot(x-map_st[i].sx,y-map_st[i].sy); if(d<best) { best=d; hit=i; } }
+    return hit;
+}
+static double map_vw(void) { return width; }
+static double map_vh(void) { int h=height-MAP_TOP-MAP_BOT; return h>50?h:50; }
+static double map_sx(double X) { return map_vw()/2+(X-map_cx)*map_z; }
+static double map_sy(double Y) { return MAP_TOP+map_vh()/2-(Y-map_cy)*map_z; }
+static void map_seg(double x1,double y1,double x2,double y2,unsigned long col) {
+    if(!wm_clip(&x1,&y1,&x2,&y2,0,MAP_TOP,width-1,MAP_TOP+map_vh())) return;   /* also keeps the coordinates small when zoomed in */
+    line((int)lrint(x1),(int)lrint(y1),(int)lrint(x2),(int)lrint(y2),col);
+}
+static void map_coast(double la0,double lo0) {
+    unsigned long coast=mixc_(c.grid,c.muted,0.8), border=mixc_(c.bg,c.muted,0.45);
+    size_t pos=0; int kind,n; const unsigned char *pts;
+    while(wm_next(world_data,world_len,&pos,&kind,&n,&pts)) {
+        double plat=0,plon=0,px=0,py=0,lx=0,ly=0;     /* previous point, last point drawn to */
+        for(int i=0;i<n;i++) {
+            double lat,lon,x,y; wm_point(pts,i,&lat,&lon);
+            wm_project(map_world,la0,lo0,lat,lon,&x,&y);
+            double sx=map_sx(x), sy=map_sy(y);
+            /* not drawn: the data's artificial edges (date line, south pole) and jumps across the edge of the map */
+            int gap=i==0 || (fabs(plon)>179.99&&fabs(lon)>179.99) || (plat<-89.9&&lat<-89.9) || hypot(x-px,y-py)>1.5;
+            if(gap) { lx=sx; ly=sy; }
+            else if(i==n-1 || fabs(sx-lx)+fabs(sy-ly)>=2) { map_seg(lx,ly,sx,sy,kind?border:coast); lx=sx; ly=sy; }
+            plat=lat; plon=lon; px=x; py=y;
+        }
+    }
+}
+static void map_rings(void) {
+    static const int steps[6]={250,500,1000,2000,2500,5000};
+    double vis=map_vh()/2/map_z*EARTH_KM; int step=steps[5];
+    for(int i=0;i<6;i++) if(steps[i]>=vis/3) { step=steps[i]; break; }
+    unsigned long col=mixc_(c.bg,c.acc,0.28);
+    for(int km=step;km<20000;km+=step) {
+        double r=km/EARTH_KM*map_z, ox_=map_sx(0), oy_=map_sy(0);
+        for(int a=0;a<180;a++) { double a0=a*M_PI/90, a1=(a+1)*M_PI/90; map_seg(ox_+r*sin(a0),oy_-r*cos(a0),ox_+r*sin(a1),oy_-r*cos(a1),col); }
+        if(oy_-r>MAP_TOP+14&&oy_-r<MAP_TOP+map_vh()&&ox_>0&&ox_<width-60) { char t[16]; snprintf(t,sizeof t,"%d km",km); txt((int)ox_+4,(int)(oy_-r)-3,t,mixc_(c.bg,c.acc,0.7)); }
+    }
+}
+/* one entry per receiver with a usable locator; the hits are sorted newest first */
+static void map_collect(double la0,double lo0,int home) {
+    map_ns=0; map_noloc=0;
+    pthread_mutex_lock(&pk_mu);
+    for(int i=0;i<pk_nh;i++) {
+        const pskrep_hit *h=&pk_hits[i]; int seen=0;
+        for(int j=0;j<i&&!seen;j++) seen=!strcmp(pk_hits[j].receiver,h->receiver);
+        if(seen) continue;
+        double la,lo; if(!pskrep_loc_ll(h->locator,&la,&lo)) { map_noloc++; continue; }
+        MapSt *m=&map_st[map_ns++]; m->h=*h;
+        wm_project(map_world,la0,lo0,la,lo,&m->x,&m->y);
+        m->km=home?pskrep_dist_km(la0,lo0,la,lo):-1; m->brg=home?wm_bearing(la0,lo0,la,lo):-1;
+    }
+    pthread_mutex_unlock(&pk_mu);
+}
+static void map_fit(int home) {
+    if(!home&&!map_ns) { map_cx=0; map_cy=0; map_z=fmin(map_vw()/(2*M_PI),map_vh()/M_PI); return; }
+    double x0=0,x1=0,y0=0,y1=0;
+    if(!home) { x0=x1=map_st[0].x; y0=y1=map_st[0].y; }
+    for(int i=0;i<map_ns;i++) { x0=fmin(x0,map_st[i].x); x1=fmax(x1,map_st[i].x); y0=fmin(y0,map_st[i].y); y1=fmax(y1,map_st[i].y); }
+    double wdt=fmax(x1-x0,0.45), hgt=fmax(y1-y0,0.45);      /* at least ~2900 km across */
+    map_cx=(x0+x1)/2; map_cy=(y0+y1)/2;
+    map_z=fmin(map_vw()/(wdt*1.2),map_vh()/(hgt*1.2));
+}
+static unsigned long map_col(const pskrep_hit *h) { return !h->has_snr?c.muted:h->snr>=0?c.green:h->snr>=-10?c.yellow:c.red; }
+static void draw_map(void) {
+    double la0=0,lo0=0; int home=pskrep_loc_ll(my_loc,&la0,&lo0);
+    if(!home) map_world=1;
+    map_collect(la0,lo0,home);
+    if(!map_touched) map_fit(home);
+    fill(0,0,width,height,c.bg);
+    map_coast(la0,lo0);
+    if(!map_world) map_rings();
+    if(home) { int x=(int)lrint(map_sx(0)), y=(int)lrint(map_sy(0));
+        if(x>0&&x<width&&y>MAP_TOP&&y<height-MAP_BOT) { fill(x-6,y-1,13,3,c.acc); fill(x-1,y-6,3,13,c.acc); txt(x+9,y+14,my_call,c.acc); } }
+    static int box[PK_MAX][3]; int nb=0;
+    for(int i=0;i<map_ns;i++) {
+        MapSt *m=&map_st[i]; double sx=map_sx(m->x), sy=map_sy(m->y);
+        m->sx=m->sy=-100;
+        if(sx<0||sx>=width||sy<MAP_TOP||sy>=height-MAP_BOT) continue;
+        m->sx=(int)lrint(sx); m->sy=(int)lrint(sy);
+        rfill(m->sx-4,m->sy-4,9,9,4,map_col(&m->h));
+        int lx=m->sx+7, ly=m->sy+4, w=tw(m->h.receiver), clash=0;           /* newest stations get their label first */
+        for(int k=0;k<nb&&!clash;k++) clash=lx<box[k][0]+box[k][2]&&box[k][0]<lx+w&&abs(ly-box[k][1])<12;
+        if(!clash) { txt(lx,ly,m->h.receiver,c.text); box[nb][0]=lx; box[nb][1]=ly; box[nb][2]=w; nb++; }
+    }
+    map_hover=map_mx>=0?map_near(map_mx,map_my):-1;
+    if(map_hover>=0) {
+        const MapSt *m=&map_st[map_hover]; char l[4][64]; struct tm g; time_t tt=m->h.t; gmtime_r(&tt,&g);
+        snprintf(l[0],64,"%.20s  %.8s",m->h.receiver,m->h.locator);
+        if(m->km>=0) snprintf(l[1],64,"%.0f km, bearing %.0f",m->km,m->brg); else snprintf(l[1],64,"distance unknown");
+        if(m->h.has_snr) snprintf(l[2],64,"SNR %+d dB  %.1f kHz",m->h.snr,m->h.freq_hz/1000.0); else snprintf(l[2],64,"%.1f kHz",m->h.freq_hz/1000.0);
+        snprintf(l[3],64,"%02d:%02d UTC",g.tm_hour,g.tm_min);
+        int w=0; for(int k=0;k<4;k++) if(tw(l[k])>w) w=tw(l[k]);
+        w+=20; int bx=m->sx+12, by=m->sy+10;
+        if(bx+w>width) bx=m->sx-12-w;
+        if(by+78>height-MAP_BOT) by=m->sy-88;
+        panel(bx,by,w,78,c.panel2,c.acc);
+        for(int k=0;k<4;k++) txt(bx+10,by+18+k*17,l[k],k?c.text:c.acc);
+    }
+    fill(0,0,width,MAP_TOP,c.panel2); line(0,MAP_TOP,width,MAP_TOP,c.grid);
+    txt(16,25,"Who heard me",c.acc);
+    button(130,8,90,26,"Refresh",0);
+    { char rb[24]; snprintf(rb,sizeof rb,"last %d min",pk_mins[pk_range]); button(230,8,110,26,rb,0); }
+    button(350,8,120,26,map_world?"Azimuthal":"World map",0);
+    button(480,8,60,26,"Fit",0);
+    button(width-96,8,80,26,"Close",1);
+    { char m[130]; pthread_mutex_lock(&pk_mu); snprintf(m,sizeof m,"%.110s",pk_msg); pthread_mutex_unlock(&pk_mu);
+      { size_t ml=strlen(m); while(ml>3 && tw(m)>width-552-106) m[--ml]=0; }
+      txt(552,25,m,atomic_load(&pk_busy)?c.yellow:c.muted); }
+    fill(0,height-MAP_BOT,width,MAP_BOT,c.shade); line(0,height-MAP_BOT,width,height-MAP_BOT,c.grid);
+    { int y=height-8, x=16;
+      static const char *lg[3]={"SNR 0 dB or better","-10 .. -1","below -10"};
+      unsigned long col[3]={c.green,c.yellow,c.red};
+      for(int k=0;k<3;k++) { rfill(x,y-9,9,9,4,col[k]); txt(x+14,y,lg[k],c.muted); x+=14+tw(lg[k])+18; }
+      char st[120];
+      if(!home) snprintf(st,sizeof st,"Enter your locator in the PSK Reporter window");
+      else if(map_noloc) snprintf(st,sizeof st,"%d station(s), %d without locator",map_ns,map_noloc);
+      else snprintf(st,sizeof st,"%d station(s)",map_ns);
+      txt(x+10,y,st,home?c.text:c.amber); x+=10+tw(st)+24;
+      const char *hint="Wheel: zoom  Drag: move  Esc: close";
+      if(x+tw(hint)<width-10) txt(width-10-tw(hint),y,hint,c.muted); }
+}
+static void map_redraw(void) { begin_buf(0,0,width,height); draw_map(); end_buf(); XFlush(dpy); map_dirty=0; }
+static void map_open(void) { map_on=1; map_touched=0; map_world=0; map_drag=0; map_mx=map_my=-1; }
+static void map_close(void) { map_on=0; map_drag=0; draw(); }
+static void map_zoom_at(int x,int y,double f) {
+    double z=map_z*f, zmin=fmin(map_vw(),map_vh())/(4*M_PI), zmax=40000;
+    if(z<zmin) z=zmin;
+    if(z>zmax) z=zmax;
+    double px=map_cx+(x-map_vw()/2)/map_z, py=map_cy-(y-(MAP_TOP+map_vh()/2))/map_z;   /* the point under the pointer stays */
+    map_cx=px-(x-map_vw()/2)/z; map_cy=py+(y-(MAP_TOP+map_vh()/2))/z;
+    map_z=z; map_touched=1;
+}
+static void map_press(int x,int y,int btn) {
+    if(y<MAP_TOP||y>=height-MAP_BOT) {
+        if(btn!=1) return;
+        if(rig_hit(x,y,width-96,8,80,26)) { map_close(); return; }
+        if(rig_hit(x,y,130,8,90,26)) pk_refresh();
+        else if(rig_hit(x,y,230,8,110,26)) pk_range=(pk_range+1)%4;
+        else if(rig_hit(x,y,350,8,120,26)) { map_world=!map_world; map_touched=0; }
+        else if(rig_hit(x,y,480,8,60,26)) map_touched=0;
+    }
+    else if(btn==4) map_zoom_at(x,y,1.25);
+    else if(btn==5) map_zoom_at(x,y,0.8);
+    else if(btn==1) { map_drag=1; map_px=x; map_py=y; return; }
+    map_redraw();
+}
+static void map_motion(int x,int y) {
+    map_mx=x; map_my=y;
+    if(map_drag) { if(x==map_px&&y==map_py) return; map_cx-=(x-map_px)/map_z; map_cy+=(y-map_py)/map_z; map_px=x; map_py=y; map_touched=1; }
+    else if(map_near(x,y)==map_hover) return;      /* nothing on screen changes */
+    map_dirty=1;                                   /* drawn once per loop pass, however many motion events came */
+}
 /* Redraw after a key/click/refresh: while the dialog stays open only its own rectangle is repainted, buffered
    off-screen and copied in one go (no flicker, the rest of the window is untouched). Closing needs the full redraw. */
 static void pk_redraw(void) {
     if(!pk_dlg) { draw(); return; }
+    if(map_on) { map_redraw(); return; }
     begin_buf((width-DLG_W)/2,DLG_Y,DLG_W,PK_H);
     draw_pk_dialog();
     end_buf();
@@ -2351,6 +2523,7 @@ static void pk_dlg_click(int bx,int by,int btn) {
     else if(rig_hit(rx,ry,430,124,110,28)) { pk_focus=3; ed_click(pk_dial,rx-430,110); }
     else if(rig_hit(rx,ry,130,196,90,26)) pk_refresh();
     else if(rig_hit(rx,ry,230,196,110,26)) pk_range=(pk_range+1)%4;
+    else if(rig_hit(rx,ry,DLG_W-100,228,80,24)) map_open();
 }
 static void pk_dlg_key(KeySym ks,const char *kb,int kl) {
     if(ks==XK_Escape) { pk_dlg_close(); return; }
@@ -3297,6 +3470,7 @@ int main(int argc,char **argv) {
             else if(e.type==KeyPress){
                 char kb[16]; KeySym ks=NoSymbol;
                 int kl=XLookupString(&e.xkey,kb,(int)sizeof kb,&ks,NULL);
+                if(map_on) { if(ks==XK_Escape) map_close(); continue; }
                 if(lvl_dlg) { lvl_dlg_key(ks); dlg_redraw(!lvl_dlg,draw_lvl_dialog,LVL_H); continue; }
                 if(lk_dlg) { lk_dlg_key(ks,kb,kl); dlg_redraw(!lk_dlg,draw_lk_dialog,LK_H); continue; }
                 if(pk_dlg) { pk_dlg_key(ks,kb,kl); pk_redraw(); continue; }
@@ -3314,6 +3488,7 @@ int main(int argc,char **argv) {
                 else if(!txon && ks==XK_q) quit=1;
             }
             else if(e.type==ButtonPress){
+                if(map_on) { map_press(e.xbutton.x,e.xbutton.y,(int)e.xbutton.button); continue; }
                 if(lvl_dlg) { lvl_dlg_click(e.xbutton.x,e.xbutton.y,(int)e.xbutton.button); dlg_redraw(!lvl_dlg,draw_lvl_dialog,LVL_H); continue; }
                 if(e.xbutton.button==1 && e.xbutton.x>=width-LVL_TBX && e.xbutton.x<width-LVL_TBX+90 && e.xbutton.y>=6 && e.xbutton.y<28 && !rig_dlg && !mac_dlg && !log_dlg && !pk_dlg && !lk_dlg) {
                     lvl_open(); draw(); continue;
@@ -3463,7 +3638,8 @@ int main(int argc,char **argv) {
                 else if(e.xbutton.button==4){span*=0.8;center=tuned;clamp_view();draw();}
                 else if(e.xbutton.button==5){span*=1.25;center=tuned;clamp_view();draw();}
             }
-            else if(e.type==ButtonRelease) drag_tune=0;
+            else if(e.type==ButtonRelease) { drag_tune=0; map_drag=0; }
+            else if(e.type==MotionNotify && map_on) map_motion(e.xmotion.x,e.xmotion.y);
             else if(e.type==MotionNotify && drag_tune){double old=tuned;tune_x(e.xmotion.x,48,width-66);draw_tuning_change(old);}
         }
         /*
@@ -3474,6 +3650,7 @@ int main(int argc,char **argv) {
          * waterfall area. Resume updates as soon as it closes.
          */
         if(atomic_exchange(&pk_done,0)&&pk_dlg) pk_redraw();
+        if(map_on&&map_dirty) map_redraw();
         if(lvl_tick()) dlg_redraw(0,draw_lvl_dialog,LVL_H);
         { static int last_rg=0; int g_=atomic_load(&rig_gen); if(g_!=last_rg) { last_rg=g_; if(rig_dlg) dlg_redraw(0,draw_rig_dialog,DLG_H); else if(!audio_menu&&!mac_dlg&&!log_dlg&&!pk_dlg&&!lk_dlg&&!lvl_dlg) draw(); } }   /* Apply / Test PTT finished in the background */
         if(atomic_exchange(&hq_done,0)) { hq_apply(); if(lk_dlg) dlg_redraw(0,draw_lk_dialog,LK_H); else if(!rig_dlg&&!mac_dlg&&!log_dlg&&!pk_dlg&&!lvl_dlg) { draw_log_bar(); XFlush(dpy); } }
