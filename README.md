@@ -44,7 +44,7 @@ Audio level: the radio's ALC must not act (overdriving PSK means a splattering s
 - **Automatic** (needs CAT): a steady tone on the tuned frequency, raised step by step while the program reads the radio's ALC, power and SWR; it stops just below the point where the ALC acts. Press **Apply** to keep the level.
 - **Manual**: set the level with the slider, `<` `>`, the arrow keys or the mouse wheel while the tone is on. Without CAT watch the ALC meter on the radio.
 
-The range is -40 .. +6 dB (0 dB is the normal level). Esc stops the tone, an SWR above 3 stops the automatic search, and the tone ends after 60 s at the latest. If even +6 dB is not enough, or -40 dB is too much, change the sound card's volume with the system mixer.
+The range is -40 .. +6 dB (0 dB is the normal level). Esc stops the tone, an SWR above 3 stops the tone, and the tone ends after 60 s at the latest. If even +6 dB is not enough, or -40 dB is too much, change the sound card's volume with the system mixer.
 
 ## WARNING
 - First try transmitting into a dummy load. Use at your own risk.

@@ -1017,6 +1017,7 @@ static int rig_job(int test) {
     return 0;
 }
 static void tx_type_char(char ch) {
+    if(atomic_load(&tx_tone)) return;               /* level tone on the air or draining: not text to send */
     pthread_mutex_lock(&enc_mutex);
     char one[2]={ch,0};
     int n;
@@ -2941,6 +2942,8 @@ static void usage(const char *prog) {
 #define LVL_FIRST_S  1.5           /* PTT switching and the first CAT round trip */
 static int lvl_mode=0;                             /* 0 idle, 1 automatic search, 2 manual */
 static int lvl_onair=0;                            /* the level tone reached the air */
+static int lvl_hiswr=0;                            /* manual mode: high SWR readings in a row */
+static int lvl_has_alc=0, lvl_has_swr=0, lvl_lost=0;   /* search: meters seen in this run, steps without them */
 static double lvl_db=0.0;                          /* the level shown / tried */
 static double lvl_peak=0.0;                        /* highest power reading of this run */
 static unsigned lvl_seen=0;                        /* meter readings taken */
@@ -2956,13 +2959,13 @@ static atomic_int lvl_gen=0;                       /* a meter thread runs while 
 static void *lvl_meter_worker(void *arg) {
     int gen=(int)(intptr_t)arg;
     static const char *nm[4]={"ALC","RFPOWER_METER","RFPOWER_METER_WATTS","SWR"};
-    int bad[4]={0};
+    int bad[4]={0}, good[4]={0};
     while(atomic_load(&lvl_gen)==gen) {
         lvl_meters m; memset(&m,0,sizeof m);
         for(int k=0;k<4;k++) {
-            if(bad[k]>=3) continue;                /* this radio does not report it */
+            if(bad[k]>=3&&!good[k]) continue;      /* this radio does not report it */
             int r=rig_get_level(nm[k],&m.v[k]);
-            if(r==0) { m.has[k]=1; bad[k]=0; } else if(r==-2) bad[k]++;
+            if(r==0) { m.has[k]=good[k]=1; bad[k]=0; } else if(r==-2) bad[k]++;
             if(atomic_load(&lvl_gen)!=gen) return NULL;
         }
         pthread_mutex_lock(&lvl_m_mutex);
@@ -2995,6 +2998,7 @@ static void lvl_start(int mode) {
     if(mode==1) { txl_params p; txl_defaults(&p); p.min_db=TX_LEVEL_MIN; p.max_db=TX_LEVEL_MAX; txl_init(&lvl_s,&p); lvl_set_db(lvl_s.gain); }
     lvl_mode=mode; lvl_onair=0; lvl_peak=0; lvl_t=0;
     lvl_alc=lvl_swr=-1; lvl_pw=0; lvl_npw=lvl_nrd=0;
+    lvl_hiswr=0; lvl_has_alc=lvl_has_swr=lvl_lost=0;
     lvl_meters_clear();
     if(atomic_load(&rig_enabled)) {
         pthread_t th; int gen=atomic_fetch_add(&lvl_gen,1)+1;
@@ -3072,6 +3076,10 @@ static int lvl_tick(void) {
         lvl_seen=m.seq; chg=1;
         double pw=m.has[2]?m.v[2]:m.has[1]?m.v[1]:-1.0;
         if(pw>lvl_peak) lvl_peak=pw;
+        if(lvl_mode==2&&now-lvl_t>=LVL_SETTLE_S) {       /* two readings in a row: one spike does not stop the tone */
+            lvl_hiswr=m.has[3]&&m.v[3]>3.0?lvl_hiswr+1:0;
+            if(lvl_hiswr>=2) { lvl_stop(); lvl_set_msg(c.red,"Stopped: high SWR. Check the antenna or the tuner before you transmit!"); return 1; }
+        }
         if(lvl_mode==1&&now-lvl_t>=LVL_SETTLE_S) {
             if(m.has[0]&&m.v[0]>lvl_alc) lvl_alc=m.v[0];
             if(m.has[3]&&m.v[3]>lvl_swr) lvl_swr=m.v[3];
@@ -3086,6 +3094,13 @@ static int lvl_tick(void) {
         if(lvl_swr>=0) { s.has_swr=1; s.swr=lvl_swr; }
         if(lvl_npw) { s.has_power=1; s.power=lvl_pw/lvl_npw; }
         lvl_alc=lvl_swr=-1; lvl_pw=0; lvl_npw=lvl_nrd=0;
+        if((lvl_has_alc&&!s.has_alc)||(lvl_has_swr&&!s.has_swr)) {   /* never go on blind: hold the level once, then stop */
+            if(++lvl_lost<2) { lvl_t=now; return 1; }
+            lvl_stop(); lvl_set_db(cfg_txlevel);
+            lvl_set_msg(c.red,"Stopped: a meter reading was lost during the search (CAT link?). Check the connection and run it again.");
+            return 1;
+        }
+        lvl_lost=0; lvl_has_alc|=s.has_alc; lvl_has_swr|=s.has_swr;
         if(txl_feed(&lvl_s,&s)==TXL_RUNNING) {
             lvl_set_db(lvl_s.gain); lvl_t=now;
             char t[120]; snprintf(t,sizeof t,"On the air: step %d, trying %+.1f dB...",lvl_s.n+1,lvl_s.gain);
@@ -3165,6 +3180,7 @@ static void draw_lvl_dialog(void) {
     button(dx+w-104,by,84,28,"Cancel",0);
 }
 static void lvl_apply(void) {
+    if(lvl_mode==1) return;                        /* the level being tried may be too hot */
     lvl_stop(); cfg_txlevel=lvl_db; rig_cfg_save(); lvl_dlg=0;
     char m[80]; snprintf(m,sizeof m,"TX level %+.1f dB saved",cfg_txlevel); tx_set_msg(m);
 }
@@ -3451,7 +3467,7 @@ int main(int argc,char **argv) {
         if(atomic_exchange(&pk_done,0)&&pk_dlg) pk_redraw();
         if(lvl_tick()) dlg_redraw(0,draw_lvl_dialog,LVL_H);
         { static int last_rg=0; int g_=atomic_load(&rig_gen); if(g_!=last_rg) { last_rg=g_; if(rig_dlg) dlg_redraw(0,draw_rig_dialog,DLG_H); else if(!audio_menu&&!mac_dlg&&!log_dlg&&!pk_dlg&&!lk_dlg&&!lvl_dlg) draw(); } }   /* Apply / Test PTT finished in the background */
-        if(atomic_exchange(&hq_done,0)) { hq_apply(); if(lk_dlg) dlg_redraw(0,draw_lk_dialog,LK_H); else if(!rig_dlg&&!mac_dlg&&!log_dlg&&!pk_dlg) { draw_log_bar(); XFlush(dpy); } }
+        if(atomic_exchange(&hq_done,0)) { hq_apply(); if(lk_dlg) dlg_redraw(0,draw_lk_dialog,LK_H); else if(!rig_dlg&&!mac_dlg&&!log_dlg&&!pk_dlg&&!lvl_dlg) { draw_log_bar(); XFlush(dpy); } }
         { static int last_tx=-1; int t_=tx_active(); if(t_!=last_tx) { last_tx=t_; if(!rig_dlg&&!mac_dlg&&!log_dlg&&!pk_dlg && !lk_dlg&&!lvl_dlg) draw(); } }   /* TX started/ended by itself (Auto TX, time limit, PTT error): redraw the red frame, chip and button */
         { static int last_rows=-1; int rr_=rx_rows(); if(rr_!=last_rows) { last_rows=rr_; if(!rig_dlg&&!mac_dlg&&!log_dlg&&!pk_dlg && !lk_dlg&&!lvl_dlg) draw(); } }   /* channel count changed (also by Auto RX): redraw the whole layout, no stale TX line in the RX area */
         if (++refresh_ticks >= 5) {

@@ -45,7 +45,7 @@ Hangszint: a rádió ALC-je nem szabályozhat vissza (PSK-nál túlvezérlés = 
 - **Automatic** (CAT kell hozzá): folyamatos hangot ad a hangolt frekvencián, lépésenként emeli, közben olvassa a rádió ALC-, teljesítmény- és SWR-műszerét; ott áll meg, ahol az ALC még éppen nem szabályoz. Az **Apply** menti el a szintet.
 - **Manual**: a szintet a csúszkával, a `<` `>` gombokkal, a nyilakkal vagy az egérgörgővel állítod, miközben a hang szól. CAT nélkül a rádió ALC-műszerét figyeld.
 
-A tartomány -40 … +6 dB (0 dB a normál szint). Az Esc leállítja a hangot, 3 feletti SWR megállítja az automatikus keresést, és a hang legkésőbb 60 s után elhallgat. Ha a +6 dB is kevés, vagy a -40 dB is sok, a hangkártya hangerejét a rendszer keverőjével állítsd át.
+A tartomány -40 … +6 dB (0 dB a normál szint). Az Esc leállítja a hangot, 3 feletti SWR leállítja a hangot, és a hang legkésőbb 60 s után elhallgat. Ha a +6 dB is kevés, vagy a -40 dB is sok, a hangkártya hangerejét a rendszer keverőjével állítsd át.
 
 ## FIGYELEM / WARNING
 - Az adás-vezérlést (PTT, hangszint) először műantennára próbáld.
