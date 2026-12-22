@@ -10,7 +10,7 @@ BPSK31 and PskDX transceiver for Linux and Windows: waterfall, multi-channel dec
 - Phase scope points stay inside its frame; the Lookup window appears at once.
 
 ## Downloads
-- `digipan.exe` — Windows 10/11 (64 bit). For CAT/PTT put the Hamlib `bin` folder next to it, see the wiki (Windows page). The ready-made zip with Hamlib is attached when published by the author.
+- `digipan-next-0.7-windows.zip` — Windows 10/11 (64 bit): `digipan.exe` with Hamlib for CAT/PTT. Unpack and run, see the wiki (Windows page).
 - `digipan` — Linux x86_64, needs `libx11` and `libasound2`.
 - Source: `digipan-next-0.7.tar.gz`.
 

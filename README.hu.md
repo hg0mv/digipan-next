@@ -25,7 +25,7 @@ Szükséges / needs: gcc, make, libx11-dev, libasound2-dev. Futtatáshoz / at ru
 Kapcsolók / options: `-c CALL`, `-l naplófájl`, `-r host:port|none` (külső rigctld / none = nincs PTT vezérlés).
 Konfig: `~/.config/digipan/config`, napló / log: `~/digipan_log.adi` (ADIF).
 
-**Windows:** kész `digipan.exe` + Hamlib a külön zipben, leírás: WINDOWS.md. / **Windows:** ready-made `digipan.exe` + Hamlib in the separate zip, see WINDOWS.md. Forrásból / from source: `make windows`.
+**Windows:** a kiadás zip fájljában a kész `digipan.exe` és a Hamlib, leírás: WINDOWS.md. / **Windows:** the release zip contains `digipan.exe` and Hamlib, see WINDOWS.md. Forrásból / from source: `make windows`.
 
 ## Újdonságok a 0.7-ben / What's new in 0.7
 - **TX level** gomb: az adás hangszintjét úgy állítja be, hogy a rádió ALC-je ne szabályozzon, automatikusan (CAT kell hozzá) vagy csúszkával. / **TX level** button: sets the transmit audio level so that the ALC does not act, automatically (needs CAT) or with a slider.
