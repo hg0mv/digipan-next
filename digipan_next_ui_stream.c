@@ -48,6 +48,7 @@
 #include "pskdx.h"
 #include "pskrep.h"
 #include "lookup.h"
+#include "uiscale.h"
 #define DP_VERSION "0.6"
 #include <errno.h>
 #ifdef _WIN32
@@ -592,6 +593,7 @@ typedef struct { char call[24],date[9],time_on[7],band[8],mode[12],name[32],qth[
 static Qso *qsos=NULL; static int nqso=0, qcap=0;
 static char log_path[300]="";
 static char lg_name[32]="", lg_qth[40]="", lg_rs[8]="599", lg_rr[8]="599", lg_freq[16]="";
+static int cfg_uiscale=0;                               /* interface size: 100 or 150 %, 0 = choose by screen size */
 static int wf_pal_idx=0;                                /* waterfall colour map */
 static int lk_dlg=0, lk_focus=0;                      /* callsign lookup (HamQTH) settings window */
 static char hq_user[32]="", hq_pass[80]=""; static int hq_auto=1;
@@ -631,6 +633,7 @@ static void rig_cfg_save(void) {
     char p[400]; rig_cfg_path(p,sizeof p,1);
     FILE *f=fopen(p,"w"); if(!f) return;
     fprintf(f,"call=%s\nmodel=%d\nname=%s\nport=%s\nbaud=%d\ncat=%d\nmyname=%s\nmyqth=%s\nautotx=%d\nmode=%d\nautoscan=%d\npskr=%d\npskrtest=%d\nlocator=%s\nantenna=%s\npskrcontact=%s\npskrdial=%s\nhqauto=%d\nhqu=%s\nhqp=%s\npalette=%d\nptt=%d\nforce_dtr=%d\nforce_rts=%d\naudio_out=%s\n",my_call,cfg_model,cfg_model_name,cfg_port,cfg_baud,cfg_cat,mac_name,mac_qth,atomic_load(&tx_auto),atomic_load(&rx_mode),atomic_load(&auto_scan),pskr_on,pskr_test,my_loc,my_ant,pk_contact,pk_dial,hq_auto,hq_user,hq_pass,wf_pal_idx,cfg_ptt,cfg_force_dtr,cfg_force_rts,cfg_audio_out);
+    if(cfg_uiscale) fprintf(f,"uiscale=%d\n",cfg_uiscale);
 #ifdef _WIN32
     if(tx_dev[0]) fprintf(f,"txdevice=%s\n",tx_dev);
 #endif
@@ -668,6 +671,7 @@ static void rig_cfg_load(void) {
         else if(!strcmp(k,"antenna")) snprintf(my_ant,sizeof my_ant,"%.60s",v);
         else if(!strcmp(k,"pskrcontact")) snprintf(pk_contact,sizeof pk_contact,"%.60s",v);
         else if(!strcmp(k,"pskrdial")) snprintf(pk_dial,sizeof pk_dial,"%.12s",v);
+        else if(!strcmp(k,"uiscale")) cfg_uiscale=atoi(v)==150?150:100;
         else if(!strcmp(k,"hqauto")) hq_auto=atoi(v)?1:0;
         else if(!strcmp(k,"palette")) { int pi=atoi(v); wf_pal_idx=(pi>=0&&pi<3)?pi:0; }
         else if(!strcmp(k,"hqu")) snprintf(hq_user,sizeof hq_user,"%.30s",v);
@@ -1072,7 +1076,7 @@ static void vgrad(int x,int y,int w,int h,unsigned r1,unsigned g1,unsigned b1,un
         fill(x,y+i,w,1,px);
     }
 }
-static int tw(const char *t) { static XFontStruct *f=NULL; if(!f) f=XQueryFont(dpy,XGContextFromGC(gc)); return f?XTextWidth(f,t,(int)strlen(t)):(int)strlen(t)*7; }
+static int tw(const char *t) { XFontStruct *f=ui_fs; return f?XTextWidth(f,t,(int)strlen(t)):(int)strlen(t)*7; }
 static void lamp(int cx,int cy,int r,unsigned long col,int on);
 static int chip(int x,int y,const char *t,unsigned long col,int on) {   /* status pill with a lamp; returns its width */
     int w=tw(t)+30; rfill(x,y,w,22,11,c.shade); rborder(x,y,w,22,11,c.grid);
@@ -1087,12 +1091,12 @@ static void begin_buf(int x,int y,int w,int h) {
         buf_w=w>buf_w?w:buf_w; buf_h=h>buf_h?h:buf_h;
         buf_pm=XCreatePixmap(dpy,win,(unsigned)buf_w,(unsigned)buf_h,(unsigned)DefaultDepth(dpy,scr));
     }
-    dst=buf_pm; ox=x; oy=y; bx0=x; by0=y; bw0=w; bh0=h;
+    dst=buf_pm; ox=x; oy=y; ui_buf=buf_pm; ui_ox=x; ui_oy=y; bx0=x; by0=y; bw0=w; bh0=h;
 }
 static void end_buf(void) {
     if(!dst||full_buf) return;
     XCopyArea(dpy,buf_pm,win,gc,0,0,(unsigned)bw0,(unsigned)bh0,bx0,by0);
-    dst=0; ox=oy=0;
+    dst=0; ox=oy=0; ui_buf=0;
 }
 /* Buttons look like the keys of a radio front panel: a raised key with a dark lower edge. active = selected (amber). */
 static void key_body(int x,int y,int w,int h,int active) {
@@ -1596,31 +1600,35 @@ static void draw_waterfall(int x,int y,int w,int h) {
                                   (unsigned)DefaultDepth(dpy, scr));
     }
     static int pix_w=0, pix_h=0;
-    if (pix_w != w || pix_h != h) {
+    int pw=ui_s(w), ph=ui_s(h);                       /* screen pixels: the image is scaled here, not by the X server */
+    if (pix_w != pw || pix_h != ph) {
         if (wf_pixmap) XFreePixmap(dpy, wf_pixmap);
         wf_pixmap = XCreatePixmap(dpy, win, (unsigned)w, (unsigned)h,
                                   (unsigned)DefaultDepth(dpy, scr));
-        pix_w=w; pix_h=h;
+        pix_w=pw; pix_h=ph;
     }
 
     /* One XPutImage instead of ~300k XSetForeground+XDrawPoint requests. */
     static XImage *wf_img=NULL;
     static int img_w=0, img_h=0;
-    if (img_w != w || img_h != h) {
+    if (img_w != pw || img_h != ph) {
         if (wf_img) { XDestroyImage(wf_img); wf_img=NULL; }   /* also frees the pixel data */
-        uint32_t *data=(uint32_t*)malloc((size_t)w*(size_t)h*4);
+        uint32_t *data=(uint32_t*)malloc((size_t)pw*(size_t)ph*4);
         if (data) {
             wf_img=XCreateImage(dpy,DefaultVisual(dpy,scr),(unsigned)DefaultDepth(dpy,scr),
-                                ZPixmap,0,(char*)data,(unsigned)w,(unsigned)h,32,0);
+                                ZPixmap,0,(char*)data,(unsigned)pw,(unsigned)ph,32,0);
             if (!wf_img) free(data);
             else if (wf_img->bits_per_pixel != 32) { XDestroyImage(wf_img); wf_img=NULL; }
         }
-        img_w=w; img_h=h;
+        img_w=pw; img_h=ph;
     }
     if (wf_img) {
         uint32_t *px=(uint32_t*)wf_img->data;
-        for (size_t i=0; i<(size_t)w*(size_t)h; i++) px[i]=(uint32_t)wf_palette[waterfall[i]];
-        XPutImage(dpy,wf_pixmap,gc,wf_img,0,0,0,0,(unsigned)w,(unsigned)h);
+        for (int yy=0; yy<ph; yy++) {
+            const unsigned char *row=waterfall+(size_t)ui_div(yy*2,ui_z)*(size_t)w;
+            for (int xx=0; xx<pw; xx++) *px++=(uint32_t)wf_palette[row[xx*2/ui_z]];
+        }
+        XPutImage(dpy,wf_pixmap,gc,wf_img,0,0,0,0,(unsigned)pw,(unsigned)ph);
     } else {
         /* fallback for unusual visuals: slow per-pixel path */
         XSetForeground(dpy,gc,c.black);
@@ -1737,11 +1745,34 @@ static void draw_lk_dialog(void);
 static void hq_click(int btn);
 static void draw_rig_button(int x,int y,int w,int h);
 static void draw(void);
+#define SIZE_BX 154                                     /* the size button, from the right edge */
+/* The largest logical window up to w x h that fits the screen at the current size. */
+static void ui_fit(int *w,int *h) {
+    int mw=ui_u(DisplayWidth(dpy,scr)-80), mh=ui_u(DisplayHeight(dpy,scr)-80);    /* room for dock, panel, title bar */
+    if(*w>mw) *w=mw;
+    if(*h>mh) *h=mh;
+    if(*w<MIN_W) *w=MIN_W;
+    if(*h<MIN_H) *h=MIN_H;
+}
+static void ui_hints(void) {
+    XSizeHints hints={0}; hints.flags=PMinSize; hints.min_width=ui_s(MIN_W); hints.min_height=ui_s(MIN_H); XSetWMNormalHints(dpy,win,&hints);
+}
+static void draw(void);
+static void ui_toggle_size(void) {
+    ui_z=ui_z==3?2:3;
+    ui_set_font(dpy,gc);
+    cfg_uiscale=ui_z==3?150:100; rig_cfg_save();
+    if(buf_pm) { XFreePixmap(dpy,buf_pm); buf_pm=0; buf_w=buf_h=0; }
+    int w=W0, h=H0; ui_fit(&w,&h); width=w; height=h;
+    ui_hints(); XResizeWindow(dpy,win,(unsigned)ui_s(w),(unsigned)ui_s(h));
+    draw();
+}
 static void draw(void) {
     begin_buf(0,0,width,height); full_buf=1;      /* whole frame off-screen, one copy at the end: no flicker */
     fill(0,0,width,height,c.bg);
     vgrad(0,0,width,35,30,32,36,20,21,24);
     { char vt[16]; snprintf(vt,sizeof vt,"v%s",DP_VERSION); txt(width-14-tw(vt),23,vt,c.muted); }
+    button(width-SIZE_BX,6,90,22,ui_z==3?"Size 150%":"Size 100%",0);
     { static const int bars[5]={6,12,18,10,4};                                   /* logo: a little signal on the band */
       for(int i=0;i<5;i++) fill(14+i*5,26-bars[i],3,bars[i],i==2?c.acc:mixc_(c.panel2,c.acc,0.55)); }
     int bx_=txt_sp(46,23,"DIGIPAN",2,c.acc); bx_=txt_sp(bx_+6,23,"NEXT",2,c.text);
@@ -1797,8 +1828,7 @@ static void draw(void) {
 static void draw_tx_line_impl(void) {
     int cy=112+WF_H+8;
     int ty=cy+CTRL_H+8+tx_dy();
-    static XFontStruct *fs=NULL;
-    if(!fs) fs=XQueryFont(dpy,XGContextFromGC(gc));
+    XFontStruct *fs=ui_fs;
     int active=tx_active();
     unsigned long consumed=0;
     pthread_mutex_lock(&enc_mutex);
@@ -2867,14 +2897,16 @@ int main(int argc,char **argv) {
     dpy=XOpenDisplay(NULL);
     if(!dpy){ fprintf(stderr,"Cannot open X display. Run inside an X11 desktop session.\n"); return 1; }
     scr=DefaultScreen(dpy); init_palette();
-    win=XCreateSimpleWindow(dpy,RootWindow(dpy,scr),40,40,W0,H0,1,WhitePixel(dpy,scr),c.bg);
+    ui_z=(cfg_uiscale?cfg_uiscale==150:(DisplayWidth(dpy,scr)>=1400&&DisplayHeight(dpy,scr)>=1000))?3:2;
+    ui_fit(&width,&height);
+    win=XCreateSimpleWindow(dpy,RootWindow(dpy,scr),40,40,(unsigned)ui_s(width),(unsigned)ui_s(height),1,WhitePixel(dpy,scr),c.bg);
     XStoreName(dpy,win,"DigiPan Next " DP_VERSION);
     XSelectInput(dpy,win,ExposureMask|KeyPressMask|ButtonPressMask|ButtonReleaseMask|PointerMotionMask|StructureNotifyMask);
-    XSizeHints hints={0}; hints.flags=PMinSize; hints.min_width=MIN_W; hints.min_height=MIN_H; XSetWMNormalHints(dpy,win,&hints);
+    ui_hints();
     XSetIOErrorHandler(on_x_io_error);
     Atom wm_delete=XInternAtom(dpy,"WM_DELETE_WINDOW",False);
     XSetWMProtocols(dpy,win,&wm_delete,1);
-    gc=XCreateGC(dpy,win,0,NULL); XMapWindow(dpy,win);
+    gc=XCreateGC(dpy,win,0,NULL); ui_set_font(dpy,gc); XMapWindow(dpy,win);
     enumerate_audio_devices();
     psk31_init();
     { int c0=ch_add(tuned); (void)c0; atomic_store(&act_ch,0); }
@@ -2895,6 +2927,9 @@ int main(int argc,char **argv) {
         if(quit_sig) quit=1;
         while(XPending(dpy)){
             XEvent e; XNextEvent(dpy,&e);
+            if(e.type==ButtonPress||e.type==ButtonRelease) { e.xbutton.x=ui_u(e.xbutton.x); e.xbutton.y=ui_u(e.xbutton.y); }
+            else if(e.type==MotionNotify) { e.xmotion.x=ui_u(e.xmotion.x); e.xmotion.y=ui_u(e.xmotion.y); }
+            else if(e.type==ConfigureNotify) { e.xconfigure.width=ui_uw(e.xconfigure.width); e.xconfigure.height=ui_uw(e.xconfigure.height); }
             if(e.type==Expose) {
                 /* X11 can send many Expose events while the window is moved.
                    Redraw only after the final event in the exposure batch. */
@@ -2930,6 +2965,9 @@ int main(int argc,char **argv) {
                 else if(!txon && ks==XK_q) quit=1;
             }
             else if(e.type==ButtonPress){
+                if(e.xbutton.button==1 && e.xbutton.x>=width-SIZE_BX && e.xbutton.x<width-SIZE_BX+90 && e.xbutton.y>=6 && e.xbutton.y<28 && !rig_dlg && !mac_dlg && !log_dlg && !pk_dlg && !lk_dlg) {
+                    ui_toggle_size(); continue;
+                }
                 if(e.xbutton.button==1 && e.xbutton.x>=770 && e.xbutton.x<=910 && e.xbutton.y>=43 && e.xbutton.y<=75 && !rig_dlg && !mac_dlg && !log_dlg && !lk_dlg) {
                     pk_dlg=1; pk_focus=0; ed_reset(); if(!pk_last&&pskrep_loc_valid(my_loc)) pk_refresh();
                     draw(); continue;
