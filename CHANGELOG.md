@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- **TX level** button (title strip): sets the transmit audio level so that the radio's ALC does not act. **Automatic** (needs CAT) raises a steady tone step by step while it reads ALC, power and SWR; **Manual** is a slider with the same meters. Range -40 .. +6 dB, 0 dB = the earlier fixed level; config `txlevel`.
 - The **Lookup** window appears at once when it is opened from the log bar.
 - **Interface size**: the **Size** button in the title strip switches between 100 % and 150 % (larger font, buttons and waterfall); the default is 150 % on a screen of at least 1400x1000. Config `uiscale`.
 - No compiler warnings on the Linux and Windows builds; removed the unused spectrum view code.
