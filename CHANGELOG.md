@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.6
+- **SNAP** button: saves the waterfall picture as a BMP file (`digipan_snap_<date>_<time>.bmp`) in your home folder.
+- The whole main window is now drawn off-screen and copied in one step, so full redraws (e.g. after pressing a macro button) no longer flicker.
 - Separate TX audio output. The *Audio input* menu has two columns: **INPUT (RX)** and **OUTPUT (TX)**. The first output row, **Same as input**, is the default and works as before; any playback device can be chosen instead (config `audio_out`, empty = same as input). A chosen output is shown under the button as "TX out: …"; if it is unplugged the menu shows "Not found: …" and TX does not start (the radio is not keyed without audio).
 - Linux: the sound card lists are built per device and direction (`plughw:N,D` with the card name), so playback-only devices such as HDMI are not offered as input.
 - The *Refresh* button reads the sound card lists again (e.g. a USB interface plugged in after start).
@@ -25,7 +27,6 @@
 - The Radio, Macros, Log list and Lookup windows repaint only their own rectangle (buffered, no flicker); the waterfall is no longer redrawn on every key press.
 - Windows: Home, End and Delete keys; the Windows exe now includes the lookup module.
 - Removed the unused menu text from the header. ADIF `PROGRAMVERSION` and the window title show the real version.
-- The whole main window is now drawn off-screen and copied in one step, so full redraws (e.g. after pressing a macro button) no longer flicker.
 
 ## 0.2 (test release)
 - First public test release: BPSK31 and PskDX, CAT PTT through Hamlib, macros, ADIF log, PSK Reporter, Windows port.

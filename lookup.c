@@ -145,9 +145,9 @@ static int run_curl(const char *cfg, char *resp, size_t rn, char *err, size_t en
     fputs(cfg, f); fclose(f);
     char cmd[700];
 #ifdef _WIN32
-    snprintf(cmd, sizeof cmd, "curl.exe -sS --max-time 15 -A \"DigiPanNext/0.5\" -K \"%s\"", path);
+    snprintf(cmd, sizeof cmd, "curl.exe -sS --max-time 15 -A \"DigiPanNext/0.6\" -K \"%s\"", path);
 #else
-    snprintf(cmd, sizeof cmd, "curl -sS --max-time 15 -A 'DigiPanNext/0.5' -K '%s' 2>&1", path);
+    snprintf(cmd, sizeof cmd, "curl -sS --max-time 15 -A 'DigiPanNext/0.6' -K '%s' 2>&1", path);
 #endif
     FILE *p = popen(cmd, "r");
     if (!p) { remove(path);
