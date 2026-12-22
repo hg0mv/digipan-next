@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- The **Lookup** window appears at once when it is opened from the log bar.
 - No compiler warnings on the Linux and Windows builds; removed the unused spectrum view code.
 - Windows: fixed a link error with the MinGW-w64 of Ubuntu 24.04.
 
