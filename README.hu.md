@@ -41,7 +41,11 @@ Konfig: `~/.config/digipan/config`, napló / log: `~/digipan_log.adi` (ADIF).
 4. **Mode** gomb: BPSK31 → PskDX → PskDX-deep. PskDX-nél a szöveget **Enter** küldi el.
 5. **Auto RX** gomb (BPSK31 módban): a program 500–3000 Hz között magától megkeresi a BPSK31 jeleket, és mindegyiknek csatornát nyit; ami elhallgat, azt 1 perc után bezárja.
 6. Log QSO gomb / ADIF napló; a hívójel, név, QTH a vett szövegből kitölthető. Egy hívójelre kattintva az bekerül a Call mezőbe; a **Lookup** a HamQTH-ból hozza a nevet és a QTH-t. / Click a callsign in the text to put it in *Call*; **Lookup** fetches name and QTH from HamQTH.
-Hangszint: a program hangerejét a keverővel állítsd úgy, hogy az ALC ne reagáljon (PSK-nál túlvezérlés = sávszennyezés!).
+Hangszint: a rádió ALC-je nem szabályozhat vissza (PSK-nál túlvezérlés = sávszennyezés!). Nyisd meg a felső sávban a **TX level** ablakot:
+- **Automatic** (CAT kell hozzá): folyamatos hangot ad a hangolt frekvencián, lépésenként emeli, közben olvassa a rádió ALC-, teljesítmény- és SWR-műszerét; ott áll meg, ahol az ALC még éppen nem szabályoz. Az **Apply** menti el a szintet.
+- **Manual**: a szintet a csúszkával, a `<` `>` gombokkal, a nyilakkal vagy az egérgörgővel állítod, miközben a hang szól. CAT nélkül a rádió ALC-műszerét figyeld.
+
+A tartomány -40 … +6 dB (0 dB a normál szint). Az Esc leállítja a hangot, 3 feletti SWR leállítja a hangot, és a hang legkésőbb 60 s után elhallgat. Ha a +6 dB is kevés, vagy a -40 dB is sok, a hangkártya hangerejét a rendszer keverőjével állítsd át.
 
 ## FIGYELEM / WARNING
 - Az adás-vezérlést (PTT, hangszint) először műantennára próbáld.

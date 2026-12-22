@@ -192,11 +192,6 @@ Display *XOpenDisplay(const char *name) {
     Display *d = calloc(1, sizeof *d); if (!d) return NULL;
     d->inst = GetModuleHandleA(NULL);
     d->screen = GetDC(NULL);
-    /* fixed 7x13 cell, like the X11 "fixed" font the layout was designed for */
-    d->font = CreateFontA(-13, 7, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                          CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, "Consolas");
-    { HFONT o = SelectObject(d->screen, d->font); TEXTMETRICA tm; GetTextMetricsA(d->screen, &tm);
-      d->fs.ascent = tm.tmAscent; d->fs.descent = tm.tmDescent; SelectObject(d->screen, o); }
     WNDCLASSA wc; memset(&wc, 0, sizeof wc);
     wc.style = CS_OWNDC | CS_HREDRAW | CS_VREDRAW; wc.lpfnWndProc = wndproc; wc.hInstance = d->inst;
     wc.hCursor = LoadCursorA(NULL, IDC_ARROW); wc.lpszClassName = CLS;
@@ -239,7 +234,29 @@ XIOErrorHandler XSetIOErrorHandler(XIOErrorHandler h) { (void)h; return NULL; }
 GC XCreateGC(Display *d, Drawable w, unsigned long mask, void *vals) { (void)d; (void)w; (void)mask; (void)vals; return calloc(1, sizeof(struct XWGC)); }
 int XFreeGC(Display *d, GC gc) { (void)d; free(gc); return 0; }
 GContext XGContextFromGC(GC gc) { return (GContext)gc; }
-XFontStruct *XQueryFont(Display *d, GContext g) { (void)g; return &g_dpy->fs; (void)d; }
+/* "fixed" is the 7x13 cell, any other name the 9x18 one (150 %). The back buffer gets the new font at once, pixmaps
+ * created later pick it up; the program frees its old pixmaps when it changes the size. */
+XFontStruct *XLoadQueryFont(Display *d, const char *name) {
+    int big = strcmp(name, "fixed") != 0;
+    HFONT f = CreateFontA(big ? -18 : -13, big ? 9 : 7, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                          CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, "Consolas");
+    if (!f) return NULL;
+    HFONT old = d->font; d->font = f;
+    if (d->back) SelectObject(d->back->dc, f);
+    if (old) DeleteObject(old);
+    { HFONT o = SelectObject(d->screen, f); TEXTMETRICA tm; GetTextMetricsA(d->screen, &tm);
+      d->fs.ascent = tm.tmAscent; d->fs.descent = tm.tmDescent; SelectObject(d->screen, o); }
+    d->fs.fid = (XID)f;
+    return &d->fs;
+}
+int XSetFont(Display *d, GC gc, XID fid) { (void)d; (void)gc; (void)fid; return 0; }
+int XDisplayWidth(Display *d, int screen) { (void)d; (void)screen; return GetSystemMetrics(SM_CXSCREEN); }
+int XDisplayHeight(Display *d, int screen) { (void)d; (void)screen; return GetSystemMetrics(SM_CYSCREEN); }
+int XResizeWindow(Display *d, Window w, unsigned width, unsigned height) {
+    (void)w; RECT r = {0, 0, (LONG)width, (LONG)height}; AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
+    SetWindowPos(d->hwnd, NULL, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER);
+    return 0;
+}
 int XTextWidth(XFontStruct *f, const char *s, int n) {
     (void)f; Display *d = g_dpy; SIZE sz; HFONT o = SelectObject(d->screen, d->font);
     GetTextExtentPoint32A(d->screen, s, n, &sz); SelectObject(d->screen, o); return sz.cx;
@@ -291,7 +308,7 @@ int XDrawArc(Display *d, Drawable dr, GC gc, int x, int y, unsigned w, unsigned 
 int XDrawString(Display *d, Drawable dr, GC gc, int x, int y, const char *s, int n) {
     (void)d; if (!dr || n <= 0) return 0; setcol(DR, gc->fg);
     TextOutA(DR->dc, x, y, s, n);
-    touch(DR, x - 1, y - 16, n * 8 + 3, 24); return 0;
+    touch(DR, x - 1, y - 20, n * 10 + 3, 28); return 0;
 }
 int XCopyArea(Display *d, Drawable src, Drawable dr, GC gc, int sx, int sy, unsigned w, unsigned h, int dx, int dy) {
     (void)d; (void)gc; if (!src || !dr) return 0;

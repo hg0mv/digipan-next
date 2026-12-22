@@ -8,6 +8,8 @@ Please report: Linux distro + version, rig type, sound card/interface (e.g. Digi
 - [ ] Radio dialog: your rig type is listed, the CAT frequency can be read
 - [ ] Transmit: PTT on/off works, TX switches off at the end of the text (Auto TX), Esc stops, PTT NEVER sticks on
 - [ ] Audio level: ALC does not move, the signal is clean on another receiver/waterfall
+- [ ] **TX level**, first into a dummy load: Manual moves the radio's ALC and power; Automatic finds a level where the ALC meter on the radio stays still; Apply keeps it after a restart
+- [ ] **TX level** safety: Esc and Stop end the tone, PTT is released; closing the window during the tone releases PTT
 - [ ] Macros (F1–F8), clear buttons, ADIF log imports into your logging program (are frequency, mode, band correct?)
 
 ## PskDX (only between two DigiPan Next stations)
