@@ -143,6 +143,7 @@ static atomic_int rx_mode=0;
 /* ---- PSK Reporter ---- */
 static pskrep *pskr=NULL;
 static int pskr_on=0, pskr_test=0, pk_dlg=0, pk_focus=0, pk_range=1;
+static int lvl_dlg=0;   /* the TX level dialog is open */
 static char my_loc[8]="", my_ant[64]="", pk_contact[64]="", pk_dial[16]="";
 static void pskr_apply(void);
 static atomic_int auto_scan=0;       /* automatic BPSK31 signal search in 500-3000 Hz (opens/closes channels by itself) */
@@ -379,6 +380,21 @@ static int rig_cmd(const char *cmd) {
     if(n<0) return -1;
     return strstr(buf,"RPRT 0")?0:-2;
 }
+/* One Hamlib level ("ALC", "RFPOWER_METER", "SWR" ...): 0 = ok, -1 = no link, -2 = the radio does not report it. */
+static int rig_get_level(const char *name,double *v) {
+    if(!atomic_load(&rig_enabled)) return -1;
+    char cmd[48], b[128];
+    snprintf(cmd,sizeof cmd,"l %.40s\n",name);
+    pthread_mutex_lock(&rig_mutex);
+    int n=rig_xfer(cmd,b,sizeof b);
+    pthread_mutex_unlock(&rig_mutex);
+    if(n<=0) return -1;
+    if(!strncmp(b,"RPRT",4)) return -2;
+    char *e; double d=strtod(b,&e);
+    if(e==b) return -2;
+    *v=d;
+    return 0;
+}
 /* ---- PTT on our own serial port (PTT = RTS/DTR with CAT off; FreeDV: "Use Serial Port PTT") ----
    The line is high (+V) while transmitting. Line 0 = RTS, 1 = DTR. */
 static pthread_mutex_t ser_mutex=PTHREAD_MUTEX_INITIALIZER;
@@ -505,7 +521,7 @@ static int tx_tone_run(double f0) {
     do {
         if(!stop&&(atomic_load(&tx_abort)||!atomic_load(&tx_req))) { stop=1; tx_set_msg(""); }
         else if(!stop&&mono_now()-t0>TONE_MAX_SEC) { stop=1; tx_set_msg("TX: level tone ended (time limit)"); }
-        float to=tx_gain(), dg=(to-g)/256.f;
+        float to=stop?g:tx_gain(), dg=(to-g)/256.f;   /* no level change in the closing ramp */
         for(int i=0;i<256;i++) {
             if(stop) { if(r>0) r--; } else if(r<ramp) r++;
             g+=dg; b[i]=tx_sample((float)(TX_AMPL*sin(ph))*g*(float)r/(float)ramp);
@@ -594,7 +610,7 @@ static atomic_int rig_busy=0;    /* Apply / Test PTT runs in the background */
 static void tx_toggle(void) {
     if(atomic_load(&tx_req)) atomic_store(&tx_req,0);                 /* graceful: finish queued text */
     else if(atomic_load(&rig_busy)) tx_set_msg("TX: wait - the radio settings are being applied");
-    else if(atomic_load(&tx_state)==0) { tx_set_msg(""); atomic_store(&tx_req,1); }
+    else if(atomic_load(&tx_state)==0) { tx_set_msg(""); atomic_store(&tx_tone,0); atomic_store(&tx_req,1); }
 }
 static void tx_abort_now(void) { atomic_store(&tx_abort,1); atomic_store(&tx_req,0); }
 static int tx_active(void) { return atomic_load(&tx_req)||atomic_load(&tx_state)!=0; }
@@ -1787,10 +1803,12 @@ static void draw_log_dialog(void);
 static void draw_mac_dialog(void);
 static void draw_pk_dialog(void);
 static void draw_lk_dialog(void);
+static void draw_lvl_dialog(void);
 static void hq_click(int btn);
 static void draw_rig_button(int x,int y,int w,int h);
 static void draw(void);
 #define SIZE_BX 154                                     /* the size button, from the right edge */
+#define LVL_TBX (SIZE_BX+100)                           /* the TX level button, from the right edge */
 /* The largest logical window up to w x h that fits the screen at the current size. */
 static void ui_fit(int *w,int *h) {
     int mw=ui_u(DisplayWidth(dpy,scr)-80), mh=ui_u(DisplayHeight(dpy,scr)-80);    /* room for dock, panel, title bar */
@@ -1818,6 +1836,7 @@ static void draw(void) {
     vgrad(0,0,width,35,30,32,36,20,21,24);
     { char vt[16]; snprintf(vt,sizeof vt,"v%s",DP_VERSION); txt(width-14-tw(vt),23,vt,c.muted); }
     button(width-SIZE_BX,6,90,22,ui_z==3?"Size 150%":"Size 100%",0);
+    button(width-LVL_TBX,6,90,22,"TX level",lvl_dlg);
     { static const int bars[5]={6,12,18,10,4};                                   /* logo: a little signal on the band */
       for(int i=0;i<5;i++) fill(14+i*5,26-bars[i],3,bars[i],i==2?c.acc:mixc_(c.panel2,c.acc,0.55)); }
     int bx_=txt_sp(46,23,"DIGIPAN",2,c.acc); bx_=txt_sp(bx_+6,23,"NEXT",2,c.text);
@@ -1867,6 +1886,7 @@ static void draw(void) {
     draw_log_dialog();
     draw_pk_dialog();
     draw_lk_dialog();
+    draw_lvl_dialog();
     full_buf=0; end_buf();
     XFlush(dpy);
 }
@@ -2909,6 +2929,176 @@ static void usage(const char *prog) {
                    "  -c  your callsign (saved; used by the macros)\n"
                    "  -l  ADIF log file (default ~/digipan_log.adi)\n",prog);
 }
+/* ---------- TX level dialog ----------
+ * A steady tone is transmitted while the drive is set, by hand or by the search in txlevel.c, with the radio's
+ * ALC, power and SWR meters read over CAT (as in SSTV Next and FT-8 Next). */
+#define LVL_H 486
+#define LVL_BX 110                                 /* bars: x and width inside the dialog */
+#define LVL_BW 400
+static int lvl_mode=0;                             /* 0 idle, 1 automatic search, 2 manual */
+static int lvl_onair=0;                            /* the level tone reached the air */
+static double lvl_db=0.0;                          /* the level shown / tried */
+static double lvl_peak=0.0;                        /* highest power reading of this run */
+static unsigned lvl_seen=0;                        /* meter readings taken */
+static char lvl_msg[400]; static unsigned long lvl_msgc;
+typedef struct { unsigned seq; int has[4]; double v[4]; } lvl_meters;   /* ALC, power 0..1, watts, SWR */
+static lvl_meters lvl_m;
+static pthread_mutex_t lvl_m_mutex=PTHREAD_MUTEX_INITIALIZER;
+static atomic_int lvl_gen=0;                       /* a meter thread runs while its number is the current one */
+
+static void *lvl_meter_worker(void *arg) {
+    int gen=(int)(intptr_t)arg;
+    static const char *nm[4]={"ALC","RFPOWER_METER","RFPOWER_METER_WATTS","SWR"};
+    int bad[4]={0};
+    while(atomic_load(&lvl_gen)==gen) {
+        lvl_meters m; memset(&m,0,sizeof m);
+        for(int k=0;k<4;k++) {
+            if(bad[k]>=3) continue;                /* this radio does not report it */
+            int r=rig_get_level(nm[k],&m.v[k]);
+            if(r==0) { m.has[k]=1; bad[k]=0; } else if(r==-2) bad[k]++;
+            if(atomic_load(&lvl_gen)!=gen) return NULL;
+        }
+        pthread_mutex_lock(&lvl_m_mutex);
+        m.seq=lvl_m.seq+1; lvl_m=m;
+        pthread_mutex_unlock(&lvl_m_mutex);
+        msleep_ms(150);
+    }
+    return NULL;
+}
+static void lvl_set_msg(unsigned long col,const char *m) { snprintf(lvl_msg,sizeof lvl_msg,"%s",m); lvl_msgc=col; }
+static void lvl_set_db(double db) { tx_level_set(db); lvl_db=round(atomic_load(&tx_level_cdb)/10.0)/10.0; tx_level_set(lvl_db); }
+static void lvl_meters_clear(void) { pthread_mutex_lock(&lvl_m_mutex); memset(&lvl_m,0,sizeof lvl_m); pthread_mutex_unlock(&lvl_m_mutex); lvl_seen=0; }
+static void lvl_stop(void) {
+    atomic_fetch_add(&lvl_gen,1);                  /* the meter thread ends */
+    if(lvl_mode && atomic_load(&tx_tone)) tx_abort_now();
+    lvl_mode=0;
+}
+static void lvl_open(void) {
+    if(tx_active()) { tx_set_msg("Wait for the end of the transmission (or abort)"); return; }
+    lvl_dlg=1; lvl_mode=0; lvl_peak=0; audio_menu=0;
+    lvl_set_db(cfg_txlevel);
+    lvl_meters_clear();
+    if(atomic_load(&rig_enabled)) lvl_set_msg(c.text,"Press Manual to start the tone. Esc stops it at once.");
+    else lvl_set_msg(c.yellow,"No CAT link to the radio, so only Manual works: watch the ALC meter on the radio.");
+}
+static void lvl_close(void) { lvl_stop(); lvl_dlg=0; tx_level_set(cfg_txlevel); }
+static void lvl_start(int mode) {
+    if(tx_active()||atomic_load(&rig_busy)) { lvl_set_msg(c.yellow,"Wait for the end of the transmission or of the radio setup."); return; }
+    lvl_mode=mode; lvl_onair=0; lvl_peak=0;
+    lvl_meters_clear();
+    if(atomic_load(&rig_enabled)) {
+        pthread_t th; int gen=atomic_fetch_add(&lvl_gen,1)+1;
+        if(pthread_create(&th,NULL,lvl_meter_worker,(void*)(intptr_t)gen)==0) pthread_detach(th);
+    }
+    lvl_set_msg(c.acc,"On the air. Raise the level until the radio's ALC meter just starts to move, then go back 1-2 dB to where it stays still. Then Apply.");
+    tx_set_msg(""); atomic_store(&tx_tone,1); atomic_store(&tx_req,1);
+}
+/* called every loop; 1: the dialog has to be drawn again */
+static int lvl_tick(void) {
+    if(!lvl_dlg||!lvl_mode) return 0;
+    if(!tx_active()) {                             /* PTT or sound card error, or the time limit: the reason is in the TX message */
+        char tm[130]; pthread_mutex_lock(&tx_msg_mutex); snprintf(tm,sizeof tm,"%s",tx_msg); pthread_mutex_unlock(&tx_msg_mutex);
+        lvl_stop(); lvl_set_msg(c.red,tm[0]?tm:"The level tone ended."); return 1;
+    }
+    if(!lvl_onair) { if(atomic_load(&tx_state)!=2) return 0; lvl_onair=1; }
+    lvl_meters m;
+    pthread_mutex_lock(&lvl_m_mutex); m=lvl_m; pthread_mutex_unlock(&lvl_m_mutex);
+    if(m.seq==lvl_seen) return 0;
+    lvl_seen=m.seq;
+    double pw=m.has[2]?m.v[2]:m.has[1]?m.v[1]:-1.0;
+    if(pw>lvl_peak) lvl_peak=pw;
+    return 1;
+}
+/* a horizontal meter: frac 0..1 */
+static void lvl_bar(int x,int y,int w,double frac,unsigned long col) {
+    fill(x,y,w,16,c.black); rect(x,y,w,16,c.grid);
+    if(frac>0) { int fw=(int)lround((w-4)*(frac>1?1:frac)); if(fw>0) fill(x+2,y+2,fw,12,col); }
+}
+/* word wrapped text, returns the y after the last line */
+static int lvl_wrap(int x,int y,int w,const char *s,unsigned long col) {
+    char ln[200];
+    while(*s) {
+        int n=0, cut=0;
+        while(s[n] && n<(int)sizeof ln-1) {
+            if(s[n]==' ') { memcpy(ln,s,n); ln[n]=0; if(tw(ln)<=w) cut=n; else break; }
+            n++;
+        }
+        memcpy(ln,s,n); ln[n]=0;
+        if(tw(ln)>w && cut) { n=cut; ln[n]=0; }
+        txt(x,y,ln,col); y+=16; s+=n;
+        while(*s==' ') s++;
+    }
+    return y;
+}
+static void draw_lvl_dialog(void) {
+    if(!lvl_dlg) return;
+    int dx=(width-DLG_W)/2, dy=DLG_Y, w=DLG_W;
+    dlg_frame(dx,dy,w,LVL_H);
+    txt(dx+20,dy+26,"TX level",c.text);
+    txt(dx+w-200,dy+26,lvl_mode?"Esc: stop the tone":"Esc: close",c.muted);
+    int y=lvl_wrap(dx+20,dy+58,w-40,"Sends a steady tone on the tuned frequency. Set the level just below the point where the radio's ALC starts to act: a clean signal at nearly the set power.",c.text);
+    lvl_wrap(dx+20,y+8,w-40,"Before you start: antenna or dummy load on the radio, a free frequency (up to 60 s on the air), the wanted power set on the radio, USB / DATA mode.",c.muted);
+    int ry=dy+172; char b[64];
+    int zx=dx+LVL_BX+(int)lround((0-TX_LEVEL_MIN)/(TX_LEVEL_MAX-TX_LEVEL_MIN)*LVL_BW);
+    int px=dx+LVL_BX+(int)lround((lvl_db-TX_LEVEL_MIN)/(TX_LEVEL_MAX-TX_LEVEL_MIN)*LVL_BW);
+    txt(dx+20,ry+19,"TX level",c.muted);
+    button(dx+LVL_BX-34,ry+1,28,26,"<",0);
+    lvl_bar(dx+LVL_BX,ry+6,LVL_BW,(lvl_db-TX_LEVEL_MIN)/(TX_LEVEL_MAX-TX_LEVEL_MIN),lvl_mode?c.red:c.accd);
+    line(zx,ry+2,zx,ry+26,c.text);
+    rfill(px-4,ry+4,9,20,3,c.acc);
+    button(dx+LVL_BX+LVL_BW+6,ry+1,28,26,">",0);
+    snprintf(b,sizeof b,"%+.1f dB",lvl_db); txt(dx+LVL_BX+LVL_BW+44,ry+19,b,c.text);
+    txt(dx+LVL_BX,ry+42,"-40",c.muted); txt(zx-tw("0 (normal)")/2,ry+42,"0 (normal)",c.muted); txt(dx+LVL_BX+LVL_BW-tw("+6"),ry+42,"+6",c.muted);
+    lvl_meters m;
+    pthread_mutex_lock(&lvl_m_mutex); m=lvl_m; pthread_mutex_unlock(&lvl_m_mutex);
+    int live=lvl_mode&&m.seq, my=ry+56;
+    txt(dx+20,my+13,"ALC",c.muted);
+    lvl_bar(dx+LVL_BX,my,LVL_BW,live&&m.has[0]?m.v[0]:0,live&&m.has[0]&&m.v[0]>=0.10?c.red:c.green);
+    if(live&&m.has[0]) snprintf(b,sizeof b,"%.0f %%",100*m.v[0]); else snprintf(b,sizeof b,"-");
+    txt(dx+LVL_BX+LVL_BW+12,my+13,b,c.text);
+    my+=26;
+    txt(dx+20,my+13,"Power",c.muted);
+    int hp=m.has[2]||m.has[1]; double pw=m.has[2]?m.v[2]:m.v[1], frac=live&&hp&&lvl_peak>0?pw/lvl_peak:0;
+    lvl_bar(dx+LVL_BX,my,LVL_BW,frac,c.teal);
+    if(live&&hp&&m.has[2]) snprintf(b,sizeof b,"%.0f%% %.0fW",100*frac,m.v[2]); else if(live&&hp) snprintf(b,sizeof b,"%.0f %%",100*frac); else snprintf(b,sizeof b,"-");
+    txt(dx+LVL_BX+LVL_BW+12,my+13,b,c.text);
+    my+=26;
+    txt(dx+20,my+13,"SWR",c.muted);
+    if(live&&m.has[3]) snprintf(b,sizeof b,"%.1f",m.v[3]); else snprintf(b,sizeof b,"-");
+    txt(dx+LVL_BX,my+13,b,live&&m.has[3]&&m.v[3]>3.0?c.red:c.text);
+    txt(dx+LVL_BX+60,my+13,atomic_load(&rig_enabled)?"power: share of the highest reading":"meters need CAT (Radio dialog)",c.muted);
+    int sy=my+40;
+    line(dx+20,sy-10,dx+w-20,sy-10,c.grid);
+    lvl_wrap(dx+20,sy+14,w-40,lvl_msg,lvl_msgc);
+    int by=dy+LVL_H-46;
+    button(dx+146,by,90,28,"Manual",lvl_mode==2);
+    button(dx+242,by,80,28,"Stop",0);
+    snprintf(b,sizeof b,"now %+.1f dB",cfg_txlevel); txt(dx+334,by+19,b,c.muted);
+    button(dx+w-200,by,90,28,"Apply",lvl_mode==0&&fabs(lvl_db-cfg_txlevel)>0.05);
+    button(dx+w-104,by,84,28,"Cancel",0);
+}
+static void lvl_apply(void) {
+    lvl_stop(); cfg_txlevel=lvl_db; rig_cfg_save(); lvl_dlg=0;
+    char m[80]; snprintf(m,sizeof m,"TX level %+.1f dB saved",cfg_txlevel); tx_set_msg(m);
+}
+static void lvl_nudge(double d) { if(lvl_mode!=1) lvl_set_db(lvl_db+d); }
+static void lvl_dlg_click(int bx,int by,int btn) {
+    if(btn==4||btn==5) { lvl_nudge(btn==4?0.5:-0.5); return; }
+    if(btn!=1) return;
+    int rx=bx-(width-DLG_W)/2, ry=by-DLG_Y, lb=LVL_H-46;
+    if(rig_hit(rx,ry,LVL_BX-34,173,28,26)) lvl_nudge(-0.5);
+    else if(rig_hit(rx,ry,LVL_BX+LVL_BW+6,173,28,26)) lvl_nudge(0.5);
+    else if(rig_hit(rx,ry,LVL_BX,172,LVL_BW,28)) { if(lvl_mode!=1) lvl_set_db(TX_LEVEL_MIN+(rx-LVL_BX)*(TX_LEVEL_MAX-TX_LEVEL_MIN)/LVL_BW); }
+    else if(rig_hit(rx,ry,146,lb,90,28)) { if(!lvl_mode) lvl_start(2); }
+    else if(rig_hit(rx,ry,242,lb,80,28)) { if(lvl_mode) { lvl_stop(); lvl_set_msg(c.muted,"Stopped."); } }
+    else if(rig_hit(rx,ry,DLG_W-200,lb,90,28)) lvl_apply();
+    else if(rig_hit(rx,ry,DLG_W-104,lb,84,28)) lvl_close();
+}
+static void lvl_dlg_key(KeySym ks) {
+    if(ks==XK_Escape) { if(lvl_mode) { lvl_stop(); lvl_set_msg(c.muted,"Stopped."); } else lvl_close(); }
+    else if(ks==XK_Left||ks==XK_Down) lvl_nudge(-0.5);
+    else if(ks==XK_Right||ks==XK_Up) lvl_nudge(0.5);
+}
 int main(int argc,char **argv) {
     rig_cfg_load();
     pskr=pskrep_new("DigiPan Next " DP_VERSION); pskr_apply();
@@ -2994,6 +3184,7 @@ int main(int argc,char **argv) {
             else if(e.type==KeyPress){
                 char kb[16]; KeySym ks=NoSymbol;
                 int kl=XLookupString(&e.xkey,kb,(int)sizeof kb,&ks,NULL);
+                if(lvl_dlg) { lvl_dlg_key(ks); dlg_redraw(!lvl_dlg,draw_lvl_dialog,LVL_H); continue; }
                 if(lk_dlg) { lk_dlg_key(ks,kb,kl); dlg_redraw(!lk_dlg,draw_lk_dialog,LK_H); continue; }
                 if(pk_dlg) { pk_dlg_key(ks,kb,kl); pk_redraw(); continue; }
                 if(rig_dlg) { rig_dlg_key(ks,kb,kl); dlg_redraw(!rig_dlg,draw_rig_dialog,DLG_H); continue; }
@@ -3010,6 +3201,10 @@ int main(int argc,char **argv) {
                 else if(!txon && ks==XK_q) quit=1;
             }
             else if(e.type==ButtonPress){
+                if(lvl_dlg) { lvl_dlg_click(e.xbutton.x,e.xbutton.y,(int)e.xbutton.button); dlg_redraw(!lvl_dlg,draw_lvl_dialog,LVL_H); continue; }
+                if(e.xbutton.button==1 && e.xbutton.x>=width-LVL_TBX && e.xbutton.x<width-LVL_TBX+90 && e.xbutton.y>=6 && e.xbutton.y<28 && !rig_dlg && !mac_dlg && !log_dlg && !pk_dlg && !lk_dlg) {
+                    lvl_open(); draw(); continue;
+                }
                 if(e.xbutton.button==1 && e.xbutton.x>=width-SIZE_BX && e.xbutton.x<width-SIZE_BX+90 && e.xbutton.y>=6 && e.xbutton.y<28 && !rig_dlg && !mac_dlg && !log_dlg && !pk_dlg && !lk_dlg) {
                     ui_toggle_size(); continue;
                 }
@@ -3166,17 +3361,18 @@ int main(int argc,char **argv) {
          * waterfall area. Resume updates as soon as it closes.
          */
         if(atomic_exchange(&pk_done,0)&&pk_dlg) pk_redraw();
-        { static int last_rg=0; int g_=atomic_load(&rig_gen); if(g_!=last_rg) { last_rg=g_; if(rig_dlg) dlg_redraw(0,draw_rig_dialog,DLG_H); else if(!audio_menu&&!mac_dlg&&!log_dlg&&!pk_dlg&&!lk_dlg) draw(); } }   /* Apply / Test PTT finished in the background */
+        if(lvl_tick()) dlg_redraw(0,draw_lvl_dialog,LVL_H);
+        { static int last_rg=0; int g_=atomic_load(&rig_gen); if(g_!=last_rg) { last_rg=g_; if(rig_dlg) dlg_redraw(0,draw_rig_dialog,DLG_H); else if(!audio_menu&&!mac_dlg&&!log_dlg&&!pk_dlg&&!lk_dlg&&!lvl_dlg) draw(); } }   /* Apply / Test PTT finished in the background */
         if(atomic_exchange(&hq_done,0)) { hq_apply(); if(lk_dlg) dlg_redraw(0,draw_lk_dialog,LK_H); else if(!rig_dlg&&!mac_dlg&&!log_dlg&&!pk_dlg) { draw_log_bar(); XFlush(dpy); } }
-        { static int last_tx=-1; int t_=tx_active(); if(t_!=last_tx) { last_tx=t_; if(!rig_dlg&&!mac_dlg&&!log_dlg&&!pk_dlg && !lk_dlg) draw(); } }   /* TX started/ended by itself (Auto TX, time limit, PTT error): redraw the red frame, chip and button */
-        { static int last_rows=-1; int rr_=rx_rows(); if(rr_!=last_rows) { last_rows=rr_; if(!rig_dlg&&!mac_dlg&&!log_dlg&&!pk_dlg && !lk_dlg) draw(); } }   /* channel count changed (also by Auto RX): redraw the whole layout, no stale TX line in the RX area */
+        { static int last_tx=-1; int t_=tx_active(); if(t_!=last_tx) { last_tx=t_; if(!rig_dlg&&!mac_dlg&&!log_dlg&&!pk_dlg && !lk_dlg&&!lvl_dlg) draw(); } }   /* TX started/ended by itself (Auto TX, time limit, PTT error): redraw the red frame, chip and button */
+        { static int last_rows=-1; int rr_=rx_rows(); if(rr_!=last_rows) { last_rows=rr_; if(!rig_dlg&&!mac_dlg&&!log_dlg&&!pk_dlg && !lk_dlg&&!lvl_dlg) draw(); } }   /* channel count changed (also by Auto RX): redraw the whole layout, no stale TX line in the RX area */
         if (++refresh_ticks >= 5) {
             refresh_ticks = 0;
             { static int lt=0;
-              if(++lt>=5 && !rig_dlg && !mac_dlg && !log_dlg && !pk_dlg && !lk_dlg) { lt=0; log_scan(); draw_log_bar(); } }
-            if (!rig_dlg && !mac_dlg && !log_dlg && !pk_dlg && !lk_dlg) draw_decode_text_line();
-            if (!audio_menu && !rig_dlg && !mac_dlg && !log_dlg && !pk_dlg && !lk_dlg) draw_tx_line();
-            if (!audio_menu && !rig_dlg && !mac_dlg && !log_dlg && !pk_dlg && !lk_dlg) {
+              if(++lt>=5 && !rig_dlg && !mac_dlg && !log_dlg && !pk_dlg && !lk_dlg&&!lvl_dlg) { lt=0; log_scan(); draw_log_bar(); } }
+            if (!rig_dlg && !mac_dlg && !log_dlg && !pk_dlg && !lk_dlg&&!lvl_dlg) draw_decode_text_line();
+            if (!audio_menu && !rig_dlg && !mac_dlg && !log_dlg && !pk_dlg && !lk_dlg&&!lvl_dlg) draw_tx_line();
+            if (!audio_menu && !rig_dlg && !mac_dlg && !log_dlg && !pk_dlg && !lk_dlg&&!lvl_dlg) {
                 int left=48, plotw=width-66;
                 int wx=left, wy=112, ww=plotw, wh=WF_H;
                 scope_update();
