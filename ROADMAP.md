@@ -5,7 +5,7 @@ Planned work, without dates or a fixed order. Ideas and test reports are welcome
 ## Testing and documentation
 - [ ] Test 0.6 on real radios (audio output, PTT, CAT), following TESTING.md
 - [ ] Test 0.6 on real Windows hardware (sound card, serial port)
-- [ ] Update the wiki for 0.6
+- [x] Update the wiki for 0.6
 
 ## PskDX
 - [ ] Automatic channel search
