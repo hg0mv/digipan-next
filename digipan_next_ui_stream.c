@@ -51,6 +51,7 @@
 #include "uiscale.h"
 #include "txlevel.h"
 #include "worldmap.h"
+#include "scope.h"
 #define DP_VERSION "0.6"
 #include <errno.h>
 #ifdef _WIN32
@@ -1603,8 +1604,8 @@ static void draw_scope_pix(Pixmap pm,int w) {
     unsigned long hot=scope_open?c.green:c.muted;
     for(int k=0;k<scope_n;k++) {
         double a=(double)(k+1)/scope_n, X=scope_iq[2*k], Y=scope_iq[2*k+1];
-        double m=hypot(X,Y); if(m>1.7) { X*=1.7/m; Y*=1.7/m; }
-        int px=cx+(int)lrint(X*R), py=cy-(int)lrint(Y*R), sz=k>=scope_n-6?3:2;
+        int ox_,oy_; scope_offset(X,Y,S,&ox_,&oy_);
+        int px=cx+ox_, py=cy+oy_, sz=k>=scope_n-6?3:2;
         XSetForeground(dpy,gc,mixc(c.black,hot,0.25+0.75*a));
         XFillRectangle(dpy,pm,gc,px-sz/2,py-sz/2,(unsigned)sz,(unsigned)sz);
     }
