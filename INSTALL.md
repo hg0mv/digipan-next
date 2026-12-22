@@ -1,5 +1,14 @@
 # DigiPan Next 0.7 – Telepítési útmutató (Ubuntu / Debian)
 
+## Kész program (x86_64), fordítás nélkül
+```
+sudo apt install libhamlib-utils curl
+tar xzf digipan-next-0.7-linux-x86_64.tar.gz
+cd digipan-next-0.7-linux-x86_64
+./digipan -c HG0MV        # a saját hívójeleddel
+```
+Ha nem indul el (pl. régebbi disztribúción), fordítsd le a forrásból az alábbiak szerint.
+
 ## 1. Szükséges csomagok
 ```
 sudo apt update
