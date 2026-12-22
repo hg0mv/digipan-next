@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- **Phase scope**: points far from the circle no longer appear outside its frame, on the waterfall.
 - **Map** of the stations that heard you (**Map** button in the PSK Reporter window): the program's own offline map, azimuthal around your locator with distance rings, or a world map; one dot per receiver coloured by SNR, details on hover, wheel zoom and drag. Map data: Natural Earth (public domain).
 - **Auto RX** no longer opens channels on plain noise when the receiver filter is narrower than 500-3000 Hz: a candidate must also stand out from the noise within 250 Hz around it.
 - **TX level** button (title strip): sets the transmit audio level so that the radio's ALC does not act. **Automatic** (needs CAT) raises a steady tone step by step while it reads ALC, power and SWR; **Manual** is a slider with the same meters. Range -40 .. +6 dB, 0 dB = the earlier fixed level; config `txlevel`.
