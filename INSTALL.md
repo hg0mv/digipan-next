@@ -1,4 +1,4 @@
-# DigiPan Next 0.6 – Telepítési útmutató (Ubuntu / Debian)
+# DigiPan Next 0.7 – Telepítési útmutató (Ubuntu / Debian)
 
 ## 1. Szükséges csomagok
 ```
@@ -10,8 +10,8 @@ sudo apt install build-essential libx11-dev libasound2-dev libhamlib-utils curl
 
 ## 2. Fordítás és telepítés
 ```
-tar xzf digipan-next-0.6.tar.gz
-cd digipan-next-0.6
+tar xzf digipan-next-0.7.tar.gz
+cd digipan-next-0.7
 make                 # létrejön a ./digipan
 sudo make install    # opcionális: /usr/local/bin/digipan
 ```

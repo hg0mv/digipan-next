@@ -1,4 +1,4 @@
-# DigiPan Next 0.6
+# DigiPan Next 0.7
 
 **How DigiPan Next is made:** HG0MV designs the program and tests it on the air. Much of the
 code is written by an AI coding assistant (Anthropic's Claude) under his direction; the
@@ -25,12 +25,11 @@ Config: `~/.config/digipan/config`, log: `~/digipan_log.adi` (ADIF).
 
 **Windows:** a ready-made `digipan.exe` plus Hamlib come in separate zips, see WINDOWS.md. From source: `make windows`.
 
-## What's new in 0.6
-- **Separate TX audio output**: the *Audio input* menu has an OUTPUT (TX) column.
-- **PTT and CAT are independent**: PTT by VOX, CAT, RTS or DTR; **Test PTT (1 s)**; **Keep on DTR/RTS** for interfaces powered from those lines.
-- **SNAP** button: saves the waterfall picture as a BMP file in your home folder.
-- **New "front panel" look**: amber frequency display, status lamps.
-- No more flicker on full redraws. All changes: CHANGELOG.md.
+## What's new in 0.7
+- **TX level** button: sets the transmit audio level so that the radio's ALC does not act, automatically (needs CAT) or with a slider.
+- **Map** of the stations that heard you, in the PSK Reporter window: the program's own offline map.
+- **Interface size**: the **Size** button switches between 100 % and 150 %.
+- **Auto RX** no longer opens channels on plain noise with a narrow receiver filter; phase scope and Lookup window fixes. All changes: CHANGELOG.md.
 
 ## Quick start
 1. Select the audio input (top) and click on the waterfall to tune.
