@@ -250,10 +250,24 @@ static int ch_near(double f,double tol,int skip) {
 #define TX_MAX_SEC     180      /* automatic stop of a continuous transmission */
 #define TX_MAX_SEC_DX  600      /* PskDX frames are slow: 12 characters take 22 s (44 s in deep mode) */
 #define TX_AMPL        0.5      /* encoder amplitude (0..1); set the power with the mixer */
+#define TX_LEVEL_MIN   (-40.0)   /* TX level in dB, 0 dB = TX_AMPL; +6 dB = full scale */
+#define TX_LEVEL_MAX   6.0
+#define TONE_MAX_SEC   60        /* safety stop of the level tone */
 #define TX_PREAMBLE    8000     /* samples (1 s) of idle carrier before the text */
 #define TX_POSTAMBLE   4000     /* samples (0.5 s) of idle carrier after the text */
 #define TX_AUTO_MACRO 2400      /* 0.3 s of idle after a macro, then the postamble */
 #define TX_AUTO_MANUAL 24000    /* 3 s of idle after hand-typed text */
+static double cfg_txlevel=0.0;   /* saved TX level, dB */
+static atomic_int tx_level_cdb=0;  /* the level on the air, 1/100 dB (the level tone changes it live) */
+static atomic_int tx_tone=0;       /* the next / current transmission is the level tone */
+static void tx_level_set(double db) {
+    if(db!=db) db=0.0;
+    if(db<TX_LEVEL_MIN) db=TX_LEVEL_MIN;
+    if(db>TX_LEVEL_MAX) db=TX_LEVEL_MAX;
+    atomic_store(&tx_level_cdb,(int)lround(db*100.0));
+}
+static float tx_gain(void) { return (float)pow(10.0,atomic_load(&tx_level_cdb)/2000.0); }
+static int16_t tx_sample(float v) { if(v>1.f)v=1.f; if(v<-1.f)v=-1.f; return (int16_t)lrintf(v*32767.f); }
 static psk31_enc *tx_enc=NULL;
 static pthread_mutex_t enc_mutex=PTHREAD_MUTEX_INITIALIZER;
 static atomic_int tx_auto=1;     /* switch the transmitter off by itself when the text has been sent */
@@ -479,25 +493,51 @@ static int tx_block(int clear) {
         busy=psk31_enc_busy(tx_enc);
     }
     pthread_mutex_unlock(&enc_mutex);
-    for(int i=0;i<256;i++) { float v=f[i]; if(v>1.f)v=1.f; if(v<-1.f)v=-1.f; b[i]=(int16_t)lrintf(v*32767.f); }
+    float g=tx_gain();
+    for(int i=0;i<256;i++) b[i]=tx_sample(f[i]*g);
     return tx_write(b,256)<0?-1:busy;
 }
+/* A steady tone at the peak amplitude of the PSK signal, for setting the level. 5 ms ramps at both ends, level
+   changes are spread over a block, and it never runs more than 0.5 s ahead of the clock. Returns 1 on audio error. */
+static int tx_tone_run(double f0) {
+    int16_t b[256]; double ph=0.0, dph=2.0*M_PI*f0/AUDIO_RATE, t0=mono_now();
+    const int ramp=AUDIO_RATE/200; int r=0, stop=0; long sent=0; float g=tx_gain();
+    do {
+        if(!stop&&(atomic_load(&tx_abort)||!atomic_load(&tx_req))) { stop=1; tx_set_msg(""); }
+        else if(!stop&&mono_now()-t0>TONE_MAX_SEC) { stop=1; tx_set_msg("TX: level tone ended (time limit)"); }
+        float to=tx_gain(), dg=(to-g)/256.f;
+        for(int i=0;i<256;i++) {
+            if(stop) { if(r>0) r--; } else if(r<ramp) r++;
+            g+=dg; b[i]=tx_sample((float)(TX_AMPL*sin(ph))*g*(float)r/(float)ramp);
+            ph+=dph; if(ph>2.0*M_PI) ph-=2.0*M_PI;
+        }
+        g=to;
+        if(tx_write(b,256)<0) { tx_set_msg("TX: audio error"); return 1; }
+        sent+=256;
+        while((double)sent-(mono_now()-t0)*AUDIO_RATE>AUDIO_RATE/2) msleep_ms(10);
+    } while(!stop||r>0);
+    return 0;
+}
 static void tx_session(void) {
+    int tone=atomic_load(&tx_tone);
     atomic_store(&tx_abort,0);
     double f0=(double)atomic_load(&tune_req_mhz)/1000.0;
-    if(f0<300.0||f0>3000.0) { tx_set_msg("TX: tune the carrier to 300-3000 Hz first"); atomic_store(&tx_req,0); return; }
+    if(f0<300.0||f0>3000.0) { tx_set_msg("TX: tune the carrier to 300-3000 Hz first"); atomic_store(&tx_req,0); atomic_store(&tx_tone,0); return; }
     atomic_store(&tx_state,1);
     tx_set_msg("TX: opening audio...");
-    if(tx_open()<0) { atomic_store(&tx_req,0); atomic_store(&tx_state,0); return; }
+    if(tx_open()<0) { atomic_store(&tx_req,0); atomic_store(&tx_tone,0); atomic_store(&tx_state,0); return; }
     tx_set_msg("TX: PTT on");
     if(rig_ptt(1)!=0) {
         tx_set_msg(atomic_load(&ptt_route)==2?"TX: PTT FAILED - serial port error (Radio: Apply)":"TX: PTT FAILED - is rigctld running?");
         rig_ptt(0);
         snd_pcm_drop(tx_pcm); snd_pcm_close(tx_pcm); tx_pcm=NULL;
-        atomic_store(&tx_req,0); atomic_store(&tx_state,0);
+        atomic_store(&tx_req,0); atomic_store(&tx_tone,0); atomic_store(&tx_state,0);
         return;
     }
     msleep_ms(150);                              /* let the relay / PA settle before the audio */
+    int err=0;
+    if(tone) { atomic_store(&tx_state,2); tx_set_msg("TX: level tone"); err=tx_tone_run(f0); }
+    else {
     pthread_mutex_lock(&enc_mutex);
     if(atomic_load(&rx_mode)) { if(dx_hold_n>0) { dx_hold[dx_hold_n]=0; pskdx_enc_put(dx_enc,dx_hold); dx_hold_n=0; } }
     else { psk31_enc_set_freq(tx_enc,f0); psk31_enc_hold(tx_enc,1); psk31_enc_set_tx(tx_enc,1); }
@@ -506,7 +546,7 @@ static void tx_session(void) {
     atomic_store(&tx_manual,0);
     tx_set_msg("TX: transmitting");
     double t0=mono_now();
-    long played=0; int quiet=0, err=0, started=0; long idle=0;
+    long played=0; int quiet=0, started=0; long idle=0;
     for(;;) {
         int abort=atomic_load(&tx_abort), want=atomic_load(&tx_req);
         if(mono_now()-t0>(atomic_load(&rx_mode)?TX_MAX_SEC_DX:TX_MAX_SEC)) { tx_set_msg("TX: time limit reached"); break; }
@@ -524,19 +564,23 @@ static void tx_session(void) {
             else quiet=0;
         }
     }
+    }
     atomic_store(&tx_req,0);
     atomic_store(&tx_state,3);
+    if(!tone) {
     pthread_mutex_lock(&enc_mutex);
     if(atomic_load(&rx_mode)) { if(dx_enc) pskdx_enc_clear(dx_enc); dx_hold_n=0; }
     else { psk31_enc_clear(tx_enc); psk31_enc_hold(tx_enc,0); psk31_enc_set_tx(tx_enc,0); }
     pthread_mutex_unlock(&enc_mutex);
     if(!err) { for(int i=0;i<3;i++) if(tx_block(0)<0) { err=1; break; } }   /* amplitude ramp-down */
+    }
     if(err) snd_pcm_drop(tx_pcm); else snd_pcm_drain(tx_pcm);
     snd_pcm_close(tx_pcm); tx_pcm=NULL;
     int ok=0;
     for(int k=0;k<6&&!ok;k++) { if(rig_ptt(0)==0) ok=1; else msleep_ms(200); }
     if(!ok) tx_set_msg("TX: PTT OFF FAILED - CHECK THE RADIO!");
     msleep_ms(300);                              /* receiver recovery before decoding again */
+    atomic_store(&tx_tone,0);
     atomic_store(&tx_state,0);
 }
 static void *tx_worker(void *unused) {
@@ -632,7 +676,7 @@ static void set_rx_mode(int m) {
 static void rig_cfg_save(void) {
     char p[400]; rig_cfg_path(p,sizeof p,1);
     FILE *f=fopen(p,"w"); if(!f) return;
-    fprintf(f,"call=%s\nmodel=%d\nname=%s\nport=%s\nbaud=%d\ncat=%d\nmyname=%s\nmyqth=%s\nautotx=%d\nmode=%d\nautoscan=%d\npskr=%d\npskrtest=%d\nlocator=%s\nantenna=%s\npskrcontact=%s\npskrdial=%s\nhqauto=%d\nhqu=%s\nhqp=%s\npalette=%d\nptt=%d\nforce_dtr=%d\nforce_rts=%d\naudio_out=%s\n",my_call,cfg_model,cfg_model_name,cfg_port,cfg_baud,cfg_cat,mac_name,mac_qth,atomic_load(&tx_auto),atomic_load(&rx_mode),atomic_load(&auto_scan),pskr_on,pskr_test,my_loc,my_ant,pk_contact,pk_dial,hq_auto,hq_user,hq_pass,wf_pal_idx,cfg_ptt,cfg_force_dtr,cfg_force_rts,cfg_audio_out);
+    fprintf(f,"call=%s\nmodel=%d\nname=%s\nport=%s\nbaud=%d\ncat=%d\nmyname=%s\nmyqth=%s\nautotx=%d\nmode=%d\nautoscan=%d\npskr=%d\npskrtest=%d\nlocator=%s\nantenna=%s\npskrcontact=%s\npskrdial=%s\nhqauto=%d\nhqu=%s\nhqp=%s\npalette=%d\nptt=%d\nforce_dtr=%d\nforce_rts=%d\naudio_out=%s\ntxlevel=%.1f\n",my_call,cfg_model,cfg_model_name,cfg_port,cfg_baud,cfg_cat,mac_name,mac_qth,atomic_load(&tx_auto),atomic_load(&rx_mode),atomic_load(&auto_scan),pskr_on,pskr_test,my_loc,my_ant,pk_contact,pk_dial,hq_auto,hq_user,hq_pass,wf_pal_idx,cfg_ptt,cfg_force_dtr,cfg_force_rts,cfg_audio_out,cfg_txlevel);
     if(cfg_uiscale) fprintf(f,"uiscale=%d\n",cfg_uiscale);
 #ifdef _WIN32
     if(tx_dev[0]) fprintf(f,"txdevice=%s\n",tx_dev);
@@ -663,6 +707,7 @@ static void rig_cfg_load(void) {
         else if(!strcmp(k,"force_dtr")) cfg_force_dtr=atoi(v)?1:0;
         else if(!strcmp(k,"force_rts")) cfg_force_rts=atoi(v)?1:0;
         else if(!strcmp(k,"audio_out")) snprintf(cfg_audio_out,sizeof cfg_audio_out,"%.120s",v);
+        else if(!strcmp(k,"txlevel")) { tx_level_set(atof(v)); cfg_txlevel=atomic_load(&tx_level_cdb)/100.0; }
         else if(!strcmp(k,"autotx")) atomic_store(&tx_auto,atoi(v)?1:0);
         else if(!strcmp(k,"autoscan")) atomic_store(&auto_scan,atoi(v)?1:0);
         else if(!strcmp(k,"pskr")) pskr_on=atoi(v)?1:0;
