@@ -2984,7 +2984,7 @@ int main(int argc,char **argv) {
                 if(rig_dlg) { rig_dlg_click(e.xbutton.x,e.xbutton.y,(int)e.xbutton.button); dlg_redraw(!rig_dlg,draw_rig_dialog,DLG_H); continue; }
                 if(mac_dlg) { mac_dlg_click(e.xbutton.x,e.xbutton.y,(int)e.xbutton.button); dlg_redraw(!mac_dlg,draw_mac_dialog,DLG_MH); if(mac_dlg) { draw_macro_bar(); XFlush(dpy); } continue; }
                 if(log_dlg) { log_dlg_click(e.xbutton.x,e.xbutton.y,(int)e.xbutton.button); dlg_redraw(!log_dlg,draw_log_dialog,DLG_LH); continue; }
-                if(log_bar_click(e.xbutton.x,e.xbutton.y,(int)e.xbutton.button)) { if(log_dlg) draw(); else { draw_log_bar(); XFlush(dpy); } continue; }
+                if(log_bar_click(e.xbutton.x,e.xbutton.y,(int)e.xbutton.button)) { if(log_dlg||lk_dlg) draw(); else { draw_log_bar(); XFlush(dpy); } continue; }
                 if(e.xbutton.button==1 && e.xbutton.x>=width-76 && e.xbutton.x<width-20) {
                     int ty0=112+WF_H+8+CTRL_H+8;
                     if(e.xbutton.y>=ty0+10 && e.xbutton.y<ty0+32) { clear_rx_text(); draw_decode_text_line(); XFlush(dpy); continue; }
