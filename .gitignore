@@ -6,3 +6,4 @@ tools/pskrep_test
 *.o
 *.raw
 *.adi
+tools/txlevel_test
