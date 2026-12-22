@@ -30,7 +30,7 @@ typedef struct { unsigned long pixel; unsigned short red, green, blue; char flag
 #define DoBlue 4
 
 typedef struct { int dummy; } XComposeStatus;
-typedef struct { int ascent, descent; } XFontStruct;
+typedef struct { int ascent, descent; XID fid; } XFontStruct;
 
 typedef struct { int type; int count; } XExposeEvent;
 typedef struct { int type; struct { long l[5]; } data; } XClientMessageEvent;
@@ -113,7 +113,13 @@ XIOErrorHandler XSetIOErrorHandler(XIOErrorHandler h);
 GC XCreateGC(Display *d, Drawable w, unsigned long mask, void *vals);
 int XFreeGC(Display *d, GC gc);
 GContext XGContextFromGC(GC gc);
-XFontStruct *XQueryFont(Display *d, GContext g);
+XFontStruct *XLoadQueryFont(Display *d, const char *name);
+int XSetFont(Display *d, GC gc, XID fid);
+int XResizeWindow(Display *d, Window w, unsigned width, unsigned height);
+int XDisplayWidth(Display *d, int screen);
+int XDisplayHeight(Display *d, int screen);
+#define DisplayWidth(d,s) XDisplayWidth((d),(s))
+#define DisplayHeight(d,s) XDisplayHeight((d),(s))
 int XTextWidth(XFontStruct *f, const char *s, int n);
 int XAllocColor(Display *d, Colormap cm, XColor *c);
 int XSetForeground(Display *d, GC gc, unsigned long px);
