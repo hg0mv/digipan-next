@@ -2970,7 +2970,7 @@ int main(int argc,char **argv) {
     }
     log_open();
 #ifdef _WIN32
-    _set_fmode(_O_BINARY); wp_net_init();
+    _fmode=_O_BINARY; wp_net_init();
     signal(SIGINT,on_signal); signal(SIGTERM,on_signal);
 #else
     signal(SIGINT,on_signal); signal(SIGTERM,on_signal); signal(SIGHUP,on_signal);
