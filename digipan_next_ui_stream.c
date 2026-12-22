@@ -49,6 +49,7 @@
 #include "pskrep.h"
 #include "lookup.h"
 #include "uiscale.h"
+#include "txlevel.h"
 #define DP_VERSION "0.6"
 #include <errno.h>
 #ifdef _WIN32
@@ -2935,11 +2936,17 @@ static void usage(const char *prog) {
 #define LVL_H 486
 #define LVL_BX 110                                 /* bars: x and width inside the dialog */
 #define LVL_BW 400
+#define LVL_STEP_S   1.3           /* one level per step: the sound card's buffer (Windows) + ALC + CAT */
+#define LVL_SETTLE_S 0.85          /* meter readings this soon after a change are ignored */
+#define LVL_FIRST_S  1.5           /* PTT switching and the first CAT round trip */
 static int lvl_mode=0;                             /* 0 idle, 1 automatic search, 2 manual */
 static int lvl_onair=0;                            /* the level tone reached the air */
 static double lvl_db=0.0;                          /* the level shown / tried */
 static double lvl_peak=0.0;                        /* highest power reading of this run */
 static unsigned lvl_seen=0;                        /* meter readings taken */
+static txl_search lvl_s;                           /* the automatic search */
+static double lvl_t=0.0;                           /* when the current step started */
+static double lvl_alc, lvl_swr, lvl_pw; static int lvl_npw, lvl_nrd;   /* the step's readings */
 static char lvl_msg[400]; static unsigned long lvl_msgc;
 typedef struct { unsigned seq; int has[4]; double v[4]; } lvl_meters;   /* ALC, power 0..1, watts, SWR */
 static lvl_meters lvl_m;
@@ -2978,36 +2985,115 @@ static void lvl_open(void) {
     lvl_dlg=1; lvl_mode=0; lvl_peak=0; audio_menu=0;
     lvl_set_db(cfg_txlevel);
     lvl_meters_clear();
-    if(atomic_load(&rig_enabled)) lvl_set_msg(c.text,"Press Manual to start the tone. Esc stops it at once.");
+    if(atomic_load(&rig_enabled)) lvl_set_msg(c.text,"Press Automatic or Manual to start the tone. Esc stops it at once.");
     else lvl_set_msg(c.yellow,"No CAT link to the radio, so only Manual works: watch the ALC meter on the radio.");
 }
 static void lvl_close(void) { lvl_stop(); lvl_dlg=0; tx_level_set(cfg_txlevel); }
 static void lvl_start(int mode) {
     if(tx_active()||atomic_load(&rig_busy)) { lvl_set_msg(c.yellow,"Wait for the end of the transmission or of the radio setup."); return; }
-    lvl_mode=mode; lvl_onair=0; lvl_peak=0;
+    if(mode==1&&!atomic_load(&rig_enabled)) return;
+    if(mode==1) { txl_params p; txl_defaults(&p); p.min_db=TX_LEVEL_MIN; p.max_db=TX_LEVEL_MAX; txl_init(&lvl_s,&p); lvl_set_db(lvl_s.gain); }
+    lvl_mode=mode; lvl_onair=0; lvl_peak=0; lvl_t=0;
+    lvl_alc=lvl_swr=-1; lvl_pw=0; lvl_npw=lvl_nrd=0;
     lvl_meters_clear();
     if(atomic_load(&rig_enabled)) {
         pthread_t th; int gen=atomic_fetch_add(&lvl_gen,1)+1;
         if(pthread_create(&th,NULL,lvl_meter_worker,(void*)(intptr_t)gen)==0) pthread_detach(th);
     }
-    lvl_set_msg(c.acc,"On the air. Raise the level until the radio's ALC meter just starts to move, then go back 1-2 dB to where it stays still. Then Apply.");
+    lvl_set_msg(c.acc,mode==1?"On the air: the level rises step by step...":"On the air. Raise the level until the radio's ALC meter just starts to move, then go back 1-2 dB to where it stays still. Then Apply.");
     tx_set_msg(""); atomic_store(&tx_tone,1); atomic_store(&tx_req,1);
 }
+static void lvl_finish(void) {
+    char m[400], db[16];
+    lvl_stop();
+    double r=lvl_s.result;
+    snprintf(db,sizeof db,"%+.1f dB",r);
+    unsigned long col=c.green;
+    switch(lvl_s.reason) {
+    case TXL_R_ALC_KNEE:
+        snprintf(m,sizeof m,"Done: %s. The ALC started to act 1 dB higher, so the level stays just below it. Press Apply to keep it.",db); break;
+    case TXL_R_POWER_PLATEAU:
+        if(txl_had_alc(&lvl_s)) snprintf(m,sizeof m,"Done: %s. Here the output reaches about 90 %% of its peak; above it the power does not grow, the signal would only be distorted. Press Apply to keep it.",db);
+        else snprintf(m,sizeof m,"Done: %s. The radio gave no ALC reading; here the output reaches about 90 %% of its peak, above it the power does not grow. Press Apply to keep it.",db);
+        break;
+    case TXL_R_MAX_DRIVE:
+        col=c.yellow;
+        snprintf(m,sizeof m,"Even the highest level (%+.0f dB, full scale) did not move the ALC or fill the output. Raise the sound card's output volume (%s) or the radio's DATA / USB input level menu, then run it again.",TX_LEVEL_MAX,
+#ifdef _WIN32
+                 "Windows sound settings: the radio's USB audio CODEC"
+#else
+                 "pavucontrol or alsamixer: the radio's USB audio CODEC"
+#endif
+                 ); break;
+    case TXL_R_NO_OUTPUT:
+        col=c.red; snprintf(m,sizeof m,"No output power was measured. Check that the PTT works and that the radio takes its audio from the rear DATA / USB input."); break;
+    case TXL_R_HIGH_SWR:
+        col=c.red; snprintf(m,sizeof m,"Stopped: high SWR. Check the antenna or the tuner before you transmit!"); break;
+    case TXL_R_NO_METERS:
+        col=c.yellow; snprintf(m,sizeof m,"The radio reports neither ALC nor power over CAT. Use Manual and watch the ALC meter on the radio."); break;
+    case TXL_R_TOO_HOT:
+        col=c.yellow;
+        snprintf(m,sizeof m,"The ALC acts even at the lowest level: the sound card's output is too loud. Turn down the radio's USB audio CODEC volume (%s), then run it again.",
+#ifdef _WIN32
+                 "Windows sound settings"
+#else
+                 "pavucontrol or alsamixer"
+#endif
+                 ); break;
+    default: m[0]=0;
+    }
+    lvl_set_msg(col,m);
+    if(lvl_s.state==TXL_DONE||lvl_s.reason==TXL_R_TOO_HOT) lvl_set_db(r); else lvl_set_db(cfg_txlevel);
+}
+static void lvl_tx_msg(char *m,size_t n) { pthread_mutex_lock(&tx_msg_mutex); snprintf(m,n,"%s",tx_msg); pthread_mutex_unlock(&tx_msg_mutex); }
 /* called every loop; 1: the dialog has to be drawn again */
 static int lvl_tick(void) {
-    if(!lvl_dlg||!lvl_mode) return 0;
+    if(!lvl_dlg) return 0;
+    char tm[130];
+    if(!lvl_mode) {                                /* the dialog covers the TX line: a stuck PTT must show here */
+        if(tx_active()) return 0;
+        lvl_tx_msg(tm,sizeof tm);
+        if(!strstr(tm,"PTT OFF FAILED")||!strcmp(lvl_msg,tm)) return 0;
+        lvl_set_msg(c.red,tm); return 1;
+    }
     if(!tx_active()) {                             /* PTT or sound card error, or the time limit: the reason is in the TX message */
-        char tm[130]; pthread_mutex_lock(&tx_msg_mutex); snprintf(tm,sizeof tm,"%s",tx_msg); pthread_mutex_unlock(&tx_msg_mutex);
+        lvl_tx_msg(tm,sizeof tm);
         lvl_stop(); lvl_set_msg(c.red,tm[0]?tm:"The level tone ended."); return 1;
     }
-    if(!lvl_onair) { if(atomic_load(&tx_state)!=2) return 0; lvl_onair=1; }
+    double now=mono_now();
+    int chg=0;
+    if(!lvl_onair) {
+        if(atomic_load(&tx_state)!=2) return 0;
+        lvl_onair=1; lvl_t=now+LVL_FIRST_S-LVL_STEP_S; chg=1;
+    }
     lvl_meters m;
     pthread_mutex_lock(&lvl_m_mutex); m=lvl_m; pthread_mutex_unlock(&lvl_m_mutex);
-    if(m.seq==lvl_seen) return 0;
-    lvl_seen=m.seq;
-    double pw=m.has[2]?m.v[2]:m.has[1]?m.v[1]:-1.0;
-    if(pw>lvl_peak) lvl_peak=pw;
-    return 1;
+    if(m.seq!=lvl_seen) {
+        lvl_seen=m.seq; chg=1;
+        double pw=m.has[2]?m.v[2]:m.has[1]?m.v[1]:-1.0;
+        if(pw>lvl_peak) lvl_peak=pw;
+        if(lvl_mode==1&&now-lvl_t>=LVL_SETTLE_S) {
+            if(m.has[0]&&m.v[0]>lvl_alc) lvl_alc=m.v[0];
+            if(m.has[3]&&m.v[3]>lvl_swr) lvl_swr=m.v[3];
+            if(pw>=0) { lvl_pw+=pw; lvl_npw++; }
+            lvl_nrd++;
+        }
+    }
+    if(lvl_mode==1&&now-lvl_t>=LVL_STEP_S&&(lvl_nrd>0||now-lvl_t>=LVL_STEP_S+1.5)) {
+        txl_sample s; memset(&s,0,sizeof s);
+        s.gain_db=lvl_s.gain;
+        if(lvl_alc>=0) { s.has_alc=1; s.alc=lvl_alc; }
+        if(lvl_swr>=0) { s.has_swr=1; s.swr=lvl_swr; }
+        if(lvl_npw) { s.has_power=1; s.power=lvl_pw/lvl_npw; }
+        lvl_alc=lvl_swr=-1; lvl_pw=0; lvl_npw=lvl_nrd=0;
+        if(txl_feed(&lvl_s,&s)==TXL_RUNNING) {
+            lvl_set_db(lvl_s.gain); lvl_t=now;
+            char t[120]; snprintf(t,sizeof t,"On the air: step %d, trying %+.1f dB...",lvl_s.n+1,lvl_s.gain);
+            lvl_set_msg(c.acc,t);
+        } else lvl_finish();
+        chg=1;
+    }
+    return chg;
 }
 /* a horizontal meter: frac 0..1 */
 static void lvl_bar(int x,int y,int w,double frac,unsigned long col) {
@@ -3071,6 +3157,7 @@ static void draw_lvl_dialog(void) {
     line(dx+20,sy-10,dx+w-20,sy-10,c.grid);
     lvl_wrap(dx+20,sy+14,w-40,lvl_msg,lvl_msgc);
     int by=dy+LVL_H-46;
+    if(atomic_load(&rig_enabled)) button(dx+20,by,120,28,lvl_mode==1?"Searching...":"Automatic",lvl_mode==1);
     button(dx+146,by,90,28,"Manual",lvl_mode==2);
     button(dx+242,by,80,28,"Stop",0);
     snprintf(b,sizeof b,"now %+.1f dB",cfg_txlevel); txt(dx+334,by+19,b,c.muted);
@@ -3089,6 +3176,7 @@ static void lvl_dlg_click(int bx,int by,int btn) {
     if(rig_hit(rx,ry,LVL_BX-34,173,28,26)) lvl_nudge(-0.5);
     else if(rig_hit(rx,ry,LVL_BX+LVL_BW+6,173,28,26)) lvl_nudge(0.5);
     else if(rig_hit(rx,ry,LVL_BX,172,LVL_BW,28)) { if(lvl_mode!=1) lvl_set_db(TX_LEVEL_MIN+(rx-LVL_BX)*(TX_LEVEL_MAX-TX_LEVEL_MIN)/LVL_BW); }
+    else if(atomic_load(&rig_enabled)&&rig_hit(rx,ry,20,lb,120,28)) { if(!lvl_mode) lvl_start(1); }
     else if(rig_hit(rx,ry,146,lb,90,28)) { if(!lvl_mode) lvl_start(2); }
     else if(rig_hit(rx,ry,242,lb,80,28)) { if(lvl_mode) { lvl_stop(); lvl_set_msg(c.muted,"Stopped."); } }
     else if(rig_hit(rx,ry,DLG_W-200,lb,90,28)) lvl_apply();
