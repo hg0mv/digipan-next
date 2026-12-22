@@ -2,6 +2,7 @@
 
 ## Unreleased
 - The **Lookup** window appears at once when it is opened from the log bar.
+- **Interface size**: the **Size** button in the title strip switches between 100 % and 150 % (larger font, buttons and waterfall); the default is 150 % on a screen of at least 1400x1000. Config `uiscale`.
 - No compiler warnings on the Linux and Windows builds; removed the unused spectrum view code.
 - Windows: fixed a link error with the MinGW-w64 of Ubuntu 24.04.
 
