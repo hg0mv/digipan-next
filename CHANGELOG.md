@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+- No compiler warnings on the Linux and Windows builds; removed the unused spectrum view code.
+- Windows: fixed a link error with the MinGW-w64 of Ubuntu 24.04.
+
 ## 0.6
 - **SNAP** button: saves the waterfall picture as a BMP file (`digipan_snap_<date>_<time>.bmp`) in your home folder.
 - The whole main window is now drawn off-screen and copied in one step, so full redraws (e.g. after pressing a macro button) no longer flicker.

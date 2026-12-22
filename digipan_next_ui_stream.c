@@ -61,7 +61,7 @@
 #define pclose dp_pclose
 #define gmtime_r(t,r) (gmtime_s((r),(t))?NULL:(r))
 #define localtime_r(t,r) (localtime_s((r),(t))?NULL:(r))
-#define nanosleep(a,b) (Sleep((DWORD)((a)->tv_sec*1000+(a)->tv_nsec/1000000)),0)
+#define nanosleep(a,b) __extension__({ Sleep((DWORD)((a)->tv_sec*1000+(a)->tv_nsec/1000000)); 0; })
 #define SIGHUP SIGTERM
 #define strcasecmp _stricmp
 #define strncasecmp _strnicmp
@@ -128,9 +128,6 @@ static unsigned long audio_wr=0;     /* total samples written; guarded by audio_
 #define FFT_N 2048
 static double spectrum_db[FFT_N/2+1];
 static int spectrum_valid=0;
-static Pixmap spectrum_pixmap=0;
-static int spectrum_pix_w=0, spectrum_pix_h=0;
-static int spectrum_screen_x=48, spectrum_screen_y=112;
 static char audio_devices[32][128];             /* device names to open */
 static char audio_labels[32][128];              /* what the menu shows for them */
 static int audio_device_count=0;
@@ -410,7 +407,7 @@ static int ser_open(const char *port,int ln,int fdtr,int frts,char *err,size_t e
     int r=ser_set_nl(ln,0);
     if(fdtr&&ln!=1&&r==0) r=ser_set_nl(1,1);
     if(frts&&ln!=0&&r==0) r=ser_set_nl(0,1);
-    if(r!=0) { int e=errno; close(ser_fd); ser_fd=-1; pthread_mutex_unlock(&ser_mutex); snprintf(err,en,"%s: cannot switch RTS/DTR: %s",port,strerror(e)); return -1; }
+    if(r!=0) { int e=errno; close(ser_fd); ser_fd=-1; pthread_mutex_unlock(&ser_mutex); snprintf(err,en,"%.95s: cannot switch RTS/DTR: %.60s",port,strerror(e)); return -1; }
 #endif
     pthread_mutex_unlock(&ser_mutex);
     return 0;
@@ -884,7 +881,7 @@ static void rig_apply_run(const RigCfg *r) {
         return;
     }
     if(r->ptt>=2) {
-        char e[120];
+        char e[200];
         if(ser_open(r->port,r->ptt==3,r->fdtr,r->frts,e,sizeof e)!=0) { snprintf(rig_status,sizeof rig_status,"Rig: PTT port failed: %.100s",e); return; }
         snprintf(rig_status,sizeof rig_status,"Rig: PTT on %.60s %s line, no CAT - OK",r->port,ptt_names[r->ptt]);
         atomic_store(&ptt_route,2);
@@ -1475,114 +1472,6 @@ static int audio_start(const char *device) {
     pthread_mutex_unlock(&dec_mutex);
     return 0;
 }
-static void draw_spectrum_cursor(int x,int y,int w,int h);
-static int spectrum_full_redraw = 1;
-static int last_spectrum_cursor_x=-1, last_spectrum_cursor_bw=-1;
-static int spectrum_tag_x(int x,int w,int tx) {
-    int tag_w=112, tag_x=tx+8;
-    if(tag_x+tag_w>x+w) tag_x=tx-tag_w-8;
-    if(tag_x<x) tag_x=x;
-    return tag_x;
-}
-static void draw_spectrum(int x,int y,int w,int h) {
-    if(w<1 || h<1) return;
-    int resized = (!spectrum_pixmap || spectrum_pix_w != w || spectrum_pix_h != h);
-    if(resized) {
-        if(spectrum_pixmap) XFreePixmap(dpy,spectrum_pixmap);
-        spectrum_pixmap=XCreatePixmap(dpy,win,(unsigned)w,(unsigned)h,
-                                       (unsigned)DefaultDepth(dpy,scr));
-        spectrum_pix_w=w; spectrum_pix_h=h;
-        spectrum_full_redraw=1;
-        last_spectrum_cursor_x=-1;
-    }
-
-    /* Build the clean spectrum in its own pixmap. The movable cursor and its
-       TUNE label are deliberately not part of this image. */
-    XSetForeground(dpy,gc,c.black);
-    XFillRectangle(dpy,spectrum_pixmap,gc,0,0,(unsigned)w,(unsigned)h);
-    for(int i=0;i<=8;i++) {
-        int xx=i*w/8;
-        XSetForeground(dpy,gc,c.grid);
-        XDrawLine(dpy,spectrum_pixmap,gc,xx,0,xx,h);
-    }
-    for(int i=0;i<=4;i++) {
-        int yy=i*h/4;
-        XSetForeground(dpy,gc,c.grid);
-        XDrawLine(dpy,spectrum_pixmap,gc,0,yy,w,yy);
-        char lab[24]; snprintf(lab,sizeof lab,"%d",-i*20);
-        XSetForeground(dpy,gc,c.muted);
-        XDrawString(dpy,spectrum_pixmap,gc,5,yy+13,lab,(int)strlen(lab));
-    }
-    int prevy=h-1;
-    for(int px=0;px<w;px++) {
-        double f=center-span/2.0+(double)px/(double)w*span;
-        double lev=real_level_at_hz(f);
-        int yy=h-(int)((lev+100.0)/100.0*h);
-        if(yy<0) yy=0;
-        if(yy>=h) yy=h-1;
-        XSetForeground(dpy,gc,c.green);
-        XDrawLine(dpy,spectrum_pixmap,gc,px,prevy,px,yy);
-        prevy=yy;
-    }
-
-    int tx=x_at_freq(tuned,0,w), bw=(int)lrint(PSK_BW/span*w);
-    if(bw<3) bw=3;
-    int tagx=spectrum_tag_x(0,w,tx);
-    if(spectrum_full_redraw || resized || last_spectrum_cursor_x<0) {
-        XCopyArea(dpy,spectrum_pixmap,win,gc,0,0,(unsigned)w,(unsigned)h,x,y);
-        /* Frequency scale labels are static until a full layout redraw. */
-        int label_y=y+h+18, step=100;
-        if(w<1000) step=200; if(w<700) step=400; if(w<500) step=500;
-        double lo=center-span/2.0, hi=center+span/2.0;
-        int first=(int)ceil(lo/(double)step)*step;
-        for(int f=first;f<=hi;f+=step) {
-            int lx=x_at_freq((double)f,x,w); char lab[32];
-            snprintf(lab,sizeof lab,"%d",f);
-            int tw=(int)strlen(lab)*6;
-            txt(lx-tw/2,label_y,lab,c.text);
-            line(lx,y+h-3,lx,y+h+1,c.grid);
-        }
-        txt(x+w-18,label_y,"Hz",c.muted);
-        draw_spectrum_cursor(x,y,w,h);
-        spectrum_full_redraw=0;
-    } else {
-        /* Refresh the live trace but do not touch the current cursor or tag.
-           Copy only the clean-background regions around those overlays. */
-        int tagw=112, band_start=tx-bw/2-2, band_end=tx+bw/2+3;
-        int tag_start=tagx, tag_end=tagx+tagw;
-        int cuts[4]={band_start,band_end,tag_start,tag_end};
-        for(int i=0;i<4;i++){ if(cuts[i]<0)cuts[i]=0; if(cuts[i]>w)cuts[i]=w; }
-        /* Copy all horizontal spans except the passband and label rectangle. */
-        int pos=0;
-        while(pos<w) {
-            int blocked=0, next=w;
-            if(pos>=band_start && pos<band_end){blocked=1;next=band_end;}
-            if(pos>=tag_start && pos<tag_end){blocked=1;if(tag_end<next)next=tag_end;}
-            if(!blocked) {
-                if(band_start>pos && band_start<next) next=band_start;
-                if(tag_start>pos && tag_start<next) next=tag_start;
-                if(next<=pos) next=pos+1;
-                XCopyArea(dpy,spectrum_pixmap,win,gc,(unsigned)pos,0,(unsigned)(next-pos),(unsigned)h,x+pos,y);
-            }
-            pos=next;
-        }
-        /* Do not redraw the marker or TUNE label on ordinary spectrum ticks. */
-    }
-    spectrum_screen_x=x; spectrum_screen_y=y;
-}
-static void draw_spectrum_cursor(int x,int y,int w,int h) {
-    int tx=x_at_freq(tuned,x,w), bw=(int)lrint(PSK_BW/span*w);
-    if(bw<3) bw=3;
-    /* Cursor overlay only; the spectrum background is already cached. */
-    fill(tx-bw/2,y,bw,h,c.accd);
-    XSetForeground(dpy,gc,c.red); XDrawLine(dpy,win,gc,tx,y,tx,y+h-1);
-    XSetForeground(dpy,gc,c.acc); XDrawLine(dpy,win,gc,tx-bw/2,y,tx-bw/2,y+h-1); XDrawLine(dpy,win,gc,tx+bw/2,y,tx+bw/2,y+h-1);
-    char tag[64]; snprintf(tag,sizeof tag,"TUNE %.1f Hz",tuned);
-    int tag_w=112, tag_x=spectrum_tag_x(x,w,tx);
-    fill(tag_x,y+7,tag_w,25,c.panel2); rect(tag_x,y+7,tag_w,25,c.acc); txt(tag_x+7,y+24,tag,c.text);
-    last_spectrum_cursor_x=tx; last_spectrum_cursor_bw=bw;
-}
-
 static void update_waterfall_row(int w, int h) {
     if (w < 1 || h < 1) return;
     if (wf_width != w || wf_height != h || !waterfall) {
@@ -1849,7 +1738,6 @@ static void hq_click(int btn);
 static void draw_rig_button(int x,int y,int w,int h);
 static void draw(void);
 static void draw(void) {
-    spectrum_full_redraw = 1;
     begin_buf(0,0,width,height); full_buf=1;      /* whole frame off-screen, one copy at the end: no flicker */
     fill(0,0,width,height,c.bg);
     vgrad(0,0,width,35,30,32,36,20,21,24);
@@ -2460,7 +2348,7 @@ static char *log_field_ptr(int idx,size_t *mx) {
         default: *mx=sizeof lg_freq; return lg_freq;
     }
 }
-static void log_say(const char *m,int ok) { snprintf(log_msg,sizeof log_msg,"%s",m); log_msg_ok=ok; log_msg_until=time(NULL)+6; }
+static void log_say(const char *m,int ok) { snprintf(log_msg,sizeof log_msg,"%.95s",m); log_msg_ok=ok; log_msg_until=time(NULL)+6; }
 
 /* SNAP: save the current waterfall picture as a 24-bit BMP in the home folder. */
 static void snap_save(void) {
@@ -2772,7 +2660,7 @@ static void hq_click(int btn) { if(btn==3||!hq_pass[0]) lk_open(); else hq_start
 static void hq_apply(void) {
     hq_info r; int rc; char err[100], call[24];
     pthread_mutex_lock(&hq_mu); r=hq_res; rc=hq_rc; snprintf(err,sizeof err,"%s",hq_err); snprintf(call,sizeof call,"%s",hq_call); pthread_mutex_unlock(&hq_mu);
-    char m[120];
+    char m[256];
     if(rc==1) {
         if(!strcmp(call,his_call)) { set_auto(1,r.name); set_auto(2,r.qth); }
         char dist[24]=""; double la0,lo0,la,lo;
@@ -2796,7 +2684,7 @@ static int rx_click_call(int ci,int x) {
     if(!ISW(t[col])) return 0;
     int a=col,b=col; while(a>0&&ISW(t[a-1])) a--; while(b<n&&ISW(t[b])) b++;
 #undef ISW
-    char w[32]; if(b-a<3||b-a>=(int)sizeof w) return 0;
+    char w[sizeof his_call]; if(b-a<3||b-a>=(int)sizeof w) return 0;
     for(int i=0;i<b-a;i++) w[i]=(char)toupper((unsigned char)t[a+i]);
     w[b-a]=0;
     if(!is_callsign(w)) return 0;
@@ -3225,7 +3113,7 @@ int main(int argc,char **argv) {
     if(audio_pcm){snd_pcm_drop(audio_pcm);snd_pcm_close(audio_pcm);}
     pthread_mutex_lock(&dec_mutex); for(int i=0;i<NCH;i++) if(chans[i].dec) { psk31_dec_free(chans[i].dec); chans[i].dec=NULL; chans[i].used=0; } pthread_mutex_unlock(&dec_mutex);
     if(wf_pixmap)XFreePixmap(dpy,wf_pixmap);
-    if(spectrum_pixmap)XFreePixmap(dpy,spectrum_pixmap);
+    
     free(waterfall);
     XFreeGC(dpy,gc); XDestroyWindow(dpy,win); XCloseDisplay(dpy);
     return 0;

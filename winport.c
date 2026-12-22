@@ -77,7 +77,8 @@ void *wp_spawn(const char *cmdline, FILE **errfp, unsigned long *errcode) {
 int wp_alive(void *proc, long *exit_code) {
     DWORD c = 0; if (!GetExitCodeProcess((HANDLE)proc, &c)) return 0;
     if (c == STILL_ACTIVE) return 1;
-    if (exit_code) *exit_code = (long)c; return 0;
+    if (exit_code) *exit_code = (long)c;
+    return 0;
 }
 void wp_kill(void *proc) { if (!proc) return; TerminateProcess((HANDLE)proc, 0); WaitForSingleObject((HANDLE)proc, 1500); CloseHandle((HANDLE)proc); }
 
