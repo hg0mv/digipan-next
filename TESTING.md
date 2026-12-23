@@ -11,6 +11,7 @@ Please report: Linux distro + version, rig type, sound card/interface (e.g. Digi
 - [ ] **TX level**, first into a dummy load: Manual moves the radio's ALC and power; Automatic finds a level where the ALC meter on the radio stays still; Apply keeps it after a restart
 - [ ] **TX level** safety: Esc and Stop end the tone, PTT is released; closing the window during the tone releases PTT
 - [ ] Macros (F1–F8), clear buttons, ADIF log imports into your logging program (are frequency, mode, band correct?)
+- [ ] **Band** menu on a real radio: each band tunes the radio; a band the radio does not have gives a message; the log shows the right MHz; without CAT the message asks you to tune by hand
 
 ## PskDX (only between two DigiPan Next stations)
 - [ ] Mode → PskDX; the other side is in the same mode on the same audio frequency (locks within ±12 Hz)

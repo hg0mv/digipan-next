@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- **Band** button (title strip): a dropdown with the usual BPSK31 USB dial frequencies (IARU Region 1), 160 m to 6 m. With CAT the radio is tuned; without CAT the frequency only goes to the log and the PSK Reporter dial field. The radio's mode is never changed, and there is no band change while transmitting.
+
 ## 0.7
 - **Phase scope**: points far from the circle no longer appear outside its frame, on the waterfall.
 - **Map** of the stations that heard you (**Map** button in the PSK Reporter window): the program's own offline map, azimuthal around your locator with distance rings, or a world map; one dot per receiver coloured by SNR, details on hover, wheel zoom and drag. Map data: Natural Earth (public domain).
