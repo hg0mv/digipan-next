@@ -2739,23 +2739,36 @@ static void log_poll_freq(void) {
     char b[128]; pthread_mutex_lock(&rig_mutex); int n=rig_xfer("f\n",b,sizeof b); pthread_mutex_unlock(&rig_mutex);
     if(n>0&&strncmp(b,"RPRT",4)!=0) { double hz=atof(b); if(hz>1e5) { snprintf(lg_freq,sizeof lg_freq,"%.5f",hz/1e6+tuned/1e6); log_auto[5]=1; } }
 }
-/* A row of the Band menu: tune the radio (CAT) and let the log and PSK Reporter use the new dial frequency. */
+static void log_check_dupe(void);
+/* Nothing heard or filled in before a band change may get the new frequency. A field typed by the operator stays. */
+static void band_forget(void) {
+    memset(pr_pend,0,sizeof pr_pend);
+    pthread_mutex_lock(&decode_text_mutex); for(int i=0;i<NCH;i++) chans[i].rep_from=chans[i].scan_from=chans[i].total; pthread_mutex_unlock(&decode_text_mutex);
+    log_channel_changed();
+}
+/* A row of the Band menu: tune the radio (CAT) and let the log and PSK Reporter use the new dial frequency.
+   The messages go to the TX line: the one in the log bar does not show in a narrow window. */
 static void band_select(int row) {
-    if(tx_active()) { log_say("Stop TX before changing the band",0); return; }
+    if(tx_active()) { tx_set_msg("Stop TX before changing the band"); return; }
+    if(atomic_load(&rig_busy)) { tx_set_msg("Wait for the radio setup to finish"); return; }   /* Test PTT keys the radio */
     long hz=bands[row].hz;
     if(rig_enabled) {
         char cmd[32]; snprintf(cmd,sizeof cmd,"F %ld\n",hz);
-        if(rig_cmd(cmd)) { log_say("Rig: frequency not accepted",0); return; }
+        int rc=rig_cmd(cmd);
+        if(rc==-2) { tx_set_msg("Rig: frequency not accepted"); return; }
+        if(rc) {                                   /* no answer: the radio may have moved, so read it again before any report */
+            band_forget(); pr_dial_hz=0; pr_dial_t=0; if(log_auto[5]) lg_freq[0]=0; log_check_dupe();
+            tx_set_msg("Rig: no answer - check the frequency"); return;
+        }
     }
     snprintf(pk_dial,sizeof pk_dial,"%.3f",(double)hz/1e6); rig_cfg_save();
     snprintf(lg_freq,sizeof lg_freq,"%.5f",(double)hz/1e6+tuned/1e6); log_auto[5]=1;
-    /* nothing heard on the old band may be reported with the new frequency */
-    pr_dial_hz=(double)hz; pr_dial_t=mono_now(); memset(pr_pend,0,sizeof pr_pend);
-    pthread_mutex_lock(&decode_text_mutex); for(int i=0;i<NCH;i++) chans[i].rep_from=chans[i].total; pthread_mutex_unlock(&decode_text_mutex);
+    pr_dial_hz=(double)hz; pr_dial_t=mono_now();
+    band_forget(); log_check_dupe();
     char m[96];
     if(rig_enabled) snprintf(m,sizeof m,"%s: %.3f MHz",bands[row].name,(double)hz/1e6);
     else snprintf(m,sizeof m,"No CAT: tune the radio to %.3f MHz",(double)hz/1e6);
-    log_say(m,1);
+    tx_set_msg(m);
 }
 static void log_reset_fields(void) {
     his_call[0]=lg_name[0]=lg_qth[0]=0; snprintf(lg_rs,sizeof lg_rs,"599"); snprintf(lg_rr,sizeof lg_rr,"599");

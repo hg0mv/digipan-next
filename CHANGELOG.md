@@ -1,7 +1,7 @@
 # Changelog
 
 ## Unreleased
-- **Band** button (title strip): a dropdown with the usual BPSK31 USB dial frequencies (IARU Region 1), 160 m to 6 m. With CAT the radio is tuned; without CAT the frequency only goes to the log and the PSK Reporter dial field. The radio's mode is never changed, and there is no band change while transmitting.
+- **Band** button (title strip): a dropdown with the usual BPSK31 USB dial frequencies (IARU Region 1), 160 m to 6 m. With CAT the radio is tuned; without CAT the frequency only goes to the log and the PSK Reporter dial field. The radio's mode is never changed, and there is no band change while transmitting. Without CAT, tune the radio right away: stations heard before you do are reported with the new frequency.
 
 ## 0.7
 - **Phase scope**: points far from the circle no longer appear outside its frame, on the waterfall.

@@ -26,7 +26,7 @@ Config: `~/.config/digipan/config`, log: `~/digipan_log.adi` (ADIF).
 **Windows:** the release zip contains `digipan.exe` and Hamlib, see WINDOWS.md. From source: `make windows`.
 
 ## Not yet released
-- **Band** button: tunes the radio to the usual BPSK31 dial frequency of the chosen band (CAT). Without CAT it only sets the frequency for the log and PSK Reporter. The radio's mode (USB / DATA) is not changed.
+- **Band** button: tunes the radio to the usual BPSK31 dial frequency of the chosen band (CAT). Without CAT it only sets the frequency for the log and PSK Reporter. The radio's mode (USB / DATA) is not changed. Without CAT, tune the radio right after choosing.
 
 ## What's new in 0.7
 - **TX level** button: sets the transmit audio level so that the radio's ALC does not act, automatically (needs CAT) or with a slider.
