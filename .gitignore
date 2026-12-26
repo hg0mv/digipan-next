@@ -10,3 +10,5 @@ tools/pskrep_test
 tools/txlevel_test
 tools/worldmap_test
 tools/scope_test
+tools/band_test
+tools/band_select_test

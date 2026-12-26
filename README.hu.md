@@ -27,6 +27,9 @@ Konfig: `~/.config/digipan/config`, napló / log: `~/digipan_log.adi` (ADIF).
 
 **Windows:** a kiadás zip fájljában a kész `digipan.exe` és a Hamlib, leírás: WINDOWS.md. / **Windows:** the release zip contains `digipan.exe` and Hamlib, see WINDOWS.md. Forrásból / from source: `make windows`.
 
+## Még nem kiadott / Not yet released
+- **Band** gomb: a választott sáv szokásos BPSK31 frekvenciájára hangolja a rádiót (CAT). CAT nélkül csak a napló és a PSK Reporter frekvenciáját állítja be. Az üzemmódot (USB / DATA) nem változtatja. CAT nélkül választás után rögtön tekerd át a rádiót. / Tunes the radio to the usual BPSK31 dial frequency (CAT); without CAT it only sets the log and PSK Reporter frequency.
+
 ## Újdonságok a 0.7-ben / What's new in 0.7
 - **TX level** gomb: az adás hangszintjét úgy állítja be, hogy a rádió ALC-je ne szabályozzon, automatikusan (CAT kell hozzá) vagy csúszkával. / **TX level** button: sets the transmit audio level so that the ALC does not act, automatically (needs CAT) or with a slider.
 - **Map** a téged halló állomásokról a PSK Reporter ablakban: a program saját, offline térképe. / **Map** of the stations that heard you: the program's own offline map.

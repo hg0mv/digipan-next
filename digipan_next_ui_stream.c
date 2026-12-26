@@ -52,6 +52,7 @@
 #include "txlevel.h"
 #include "worldmap.h"
 #include "scope.h"
+#include "bandmenu.h"
 #define DP_VERSION "0.7"
 #include <errno.h>
 #ifdef _WIN32
@@ -108,6 +109,7 @@ static int scr, width=W0, height=H0;
 static Palette c;
 static double tuned=1200.0, center=1500.0, span=2000.0;   /* view: 500..2500 Hz */
 static int audio_menu=0, drag_tune=0;
+static int band_menu=0;               /* the Band dropdown is open */
 static char audio_status[128]="Audio input not connected";
 static char decode_text[256]="Waiting for signal...";
 static pthread_mutex_t decode_text_mutex=PTHREAD_MUTEX_INITIALIZER;
@@ -1799,6 +1801,18 @@ static void draw_audio_menu_overlay(void) {
         txt(ox+10,AM_TOP+16+r*25,t,r>audio_out_count?c.yellow:c.text);
     }
 }
+#define SIZE_BX 154                                     /* the size button, from the right edge */
+#define LVL_TBX (SIZE_BX+100)                           /* the TX level button, from the right edge */
+#define BAND_TBX (LVL_TBX+100)                          /* the Band button, from the right edge */
+static void draw_band_menu_overlay(void) {
+    if (!band_menu) return;
+    int x=width-BAND_TBX;
+    panel(x,BM_Y,BM_W,band_menu_h(),c.panel2,c.grid); fill(x+10,BM_Y,64,3,c.acc);
+    for (int i=0; i<BAND_N; i++) {
+        char t[32]; snprintf(t,sizeof t,"%-5s %6.3f MHz",bands[i].name,(double)bands[i].hz/1e6);
+        txt(x+14,BM_Y+4+i*BM_ROW+16,t,c.text);
+    }
+}
 static int log_bar_y(void);
 static void draw_decode_text_line(void);
 static void draw_tx_line(void);
@@ -1820,8 +1834,6 @@ static void draw_lvl_dialog(void);
 static void hq_click(int btn);
 static void draw_rig_button(int x,int y,int w,int h);
 static void draw(void);
-#define SIZE_BX 154                                     /* the size button, from the right edge */
-#define LVL_TBX (SIZE_BX+100)                           /* the TX level button, from the right edge */
 /* The largest logical window up to w x h that fits the screen at the current size. */
 static void ui_fit(int *w,int *h) {
     int mw=ui_u(DisplayWidth(dpy,scr)-80), mh=ui_u(DisplayHeight(dpy,scr)-80);    /* room for dock, panel, title bar */
@@ -1853,6 +1865,7 @@ static void draw(void) {
     { char vt[16]; snprintf(vt,sizeof vt,"v%s",DP_VERSION); txt(width-14-tw(vt),23,vt,c.muted); }
     button(width-SIZE_BX,6,90,22,ui_z==3?"Size 150%":"Size 100%",0);
     button(width-LVL_TBX,6,90,22,"TX level",lvl_dlg);
+    button(width-BAND_TBX,6,90,22,"Band",band_menu);
     { static const int bars[5]={6,12,18,10,4};                                   /* logo: a little signal on the band */
       for(int i=0;i<5;i++) fill(14+i*5,26-bars[i],3,bars[i],i==2?c.acc:mixc_(c.panel2,c.acc,0.55)); }
     int bx_=txt_sp(46,23,"DIGIPAN",2,c.acc); bx_=txt_sp(bx_+6,23,"NEXT",2,c.text);
@@ -1895,6 +1908,7 @@ static void draw(void) {
     { int ok=strncmp(audio_status,"Audio OK",8)==0; lamp(254,height-12,3,ok?c.green:c.amber,1); txt(266,height-8,audio_status,ok?c.text:c.amber); }
     { char sb[40]; snprintf(sb,sizeof sb,"%s decoder",mode_name(atomic_load(&rx_mode))); txt(width-190,height-8,sb,c.muted); }
     draw_audio_menu_overlay();
+    draw_band_menu_overlay();
     draw_macro_bar();
     draw_log_bar();
     draw_rig_dialog();
@@ -2725,6 +2739,37 @@ static void log_poll_freq(void) {
     char b[128]; pthread_mutex_lock(&rig_mutex); int n=rig_xfer("f\n",b,sizeof b); pthread_mutex_unlock(&rig_mutex);
     if(n>0&&strncmp(b,"RPRT",4)!=0) { double hz=atof(b); if(hz>1e5) { snprintf(lg_freq,sizeof lg_freq,"%.5f",hz/1e6+tuned/1e6); log_auto[5]=1; } }
 }
+static void log_check_dupe(void);
+/* Nothing heard or filled in before a band change may get the new frequency. A field typed by the operator stays. */
+static void band_forget(void) {
+    memset(pr_pend,0,sizeof pr_pend);
+    pthread_mutex_lock(&decode_text_mutex); for(int i=0;i<NCH;i++) chans[i].rep_from=chans[i].scan_from=chans[i].total; pthread_mutex_unlock(&decode_text_mutex);
+    log_channel_changed();
+}
+/* A row of the Band menu: tune the radio (CAT) and let the log and PSK Reporter use the new dial frequency.
+   The messages go to the TX line: the one in the log bar does not show in a narrow window. */
+static void band_select(int row) {
+    if(tx_active()) { tx_set_msg("Stop TX before changing the band"); return; }
+    if(atomic_load(&rig_busy)) { tx_set_msg("Wait for the radio setup to finish"); return; }   /* Test PTT keys the radio */
+    long hz=bands[row].hz;
+    if(rig_enabled) {
+        char cmd[32]; snprintf(cmd,sizeof cmd,"F %ld\n",hz);
+        int rc=rig_cmd(cmd);
+        if(rc==-2) { tx_set_msg("Rig: frequency not accepted"); return; }
+        if(rc) {                                   /* no answer: the radio may have moved, so read it again before any report */
+            band_forget(); pr_dial_hz=0; pr_dial_t=0; if(log_auto[5]) lg_freq[0]=0; log_check_dupe();
+            tx_set_msg("Rig: no answer - check the frequency"); return;
+        }
+    }
+    snprintf(pk_dial,sizeof pk_dial,"%.3f",(double)hz/1e6); rig_cfg_save();
+    snprintf(lg_freq,sizeof lg_freq,"%.5f",(double)hz/1e6+tuned/1e6); log_auto[5]=1;
+    pr_dial_hz=(double)hz; pr_dial_t=mono_now();
+    band_forget(); log_check_dupe();
+    char m[96];
+    if(rig_enabled) snprintf(m,sizeof m,"%s: %.3f MHz",bands[row].name,(double)hz/1e6);
+    else snprintf(m,sizeof m,"No CAT: tune the radio to %.3f MHz",(double)hz/1e6);
+    tx_set_msg(m);
+}
 static void log_reset_fields(void) {
     his_call[0]=lg_name[0]=lg_qth[0]=0; snprintf(lg_rs,sizeof lg_rs,"599"); snprintf(lg_rr,sizeof lg_rr,"599");
     for(int i=0;i<5;i++) log_auto[i]=0;
@@ -3472,6 +3517,7 @@ int main(int argc,char **argv) {
                 char kb[16]; KeySym ks=NoSymbol;
                 int kl=XLookupString(&e.xkey,kb,(int)sizeof kb,&ks,NULL);
                 if(map_on) { if(ks==XK_Escape) map_close(); continue; }
+                if(band_menu) { band_menu=0; draw(); if(ks==XK_Escape) continue; }   /* any key closes it, then acts as usual */
                 if(lvl_dlg) { lvl_dlg_key(ks); dlg_redraw(!lvl_dlg,draw_lvl_dialog,LVL_H); continue; }
                 if(lk_dlg) { lk_dlg_key(ks,kb,kl); dlg_redraw(!lk_dlg,draw_lk_dialog,LK_H); continue; }
                 if(pk_dlg) { pk_dlg_key(ks,kb,kl); pk_redraw(); continue; }
@@ -3490,7 +3536,17 @@ int main(int argc,char **argv) {
             }
             else if(e.type==ButtonPress){
                 if(map_on) { map_press(e.xbutton.x,e.xbutton.y,(int)e.xbutton.button); continue; }
+                if(band_menu) {                                  /* the click belongs to the menu: a row selects, anything else closes */
+                    int r=e.xbutton.button==1?band_row(e.xbutton.x,e.xbutton.y,width-BAND_TBX):-1;
+                    band_menu=0; if(r>=0) band_select(r);
+                    draw(); continue;
+                }
                 if(lvl_dlg) { lvl_dlg_click(e.xbutton.x,e.xbutton.y,(int)e.xbutton.button); dlg_redraw(!lvl_dlg,draw_lvl_dialog,LVL_H); continue; }
+                if(e.xbutton.button==1 && e.xbutton.x>=width-BAND_TBX && e.xbutton.x<width-BAND_TBX+90 && e.xbutton.y>=6 && e.xbutton.y<28 && !rig_dlg && !mac_dlg && !log_dlg && !pk_dlg && !lk_dlg) {
+                    int was_audio=audio_menu; audio_menu=0; band_menu=1;
+                    if(was_audio) draw(); else { draw_band_menu_overlay(); XFlush(dpy); }
+                    continue;
+                }
                 if(e.xbutton.button==1 && e.xbutton.x>=width-LVL_TBX && e.xbutton.x<width-LVL_TBX+90 && e.xbutton.y>=6 && e.xbutton.y<28 && !rig_dlg && !mac_dlg && !log_dlg && !pk_dlg && !lk_dlg) {
                     lvl_open(); draw(); continue;
                 }
@@ -3653,7 +3709,7 @@ int main(int argc,char **argv) {
         if(atomic_exchange(&pk_done,0)&&pk_dlg) pk_redraw();
         if(map_on&&map_dirty) map_redraw();
         if(lvl_tick()) dlg_redraw(0,draw_lvl_dialog,LVL_H);
-        { static int last_rg=0; int g_=atomic_load(&rig_gen); if(g_!=last_rg) { last_rg=g_; if(rig_dlg) dlg_redraw(0,draw_rig_dialog,DLG_H); else if(!audio_menu&&!mac_dlg&&!log_dlg&&!pk_dlg&&!lk_dlg&&!lvl_dlg) draw(); } }   /* Apply / Test PTT finished in the background */
+        { static int last_rg=0; int g_=atomic_load(&rig_gen); if(g_!=last_rg) { last_rg=g_; if(rig_dlg) dlg_redraw(0,draw_rig_dialog,DLG_H); else if(!audio_menu&&!band_menu&&!mac_dlg&&!log_dlg&&!pk_dlg&&!lk_dlg&&!lvl_dlg) draw(); } }   /* Apply / Test PTT finished in the background */
         if(atomic_exchange(&hq_done,0)) { hq_apply(); if(lk_dlg) dlg_redraw(0,draw_lk_dialog,LK_H); else if(!rig_dlg&&!mac_dlg&&!log_dlg&&!pk_dlg&&!lvl_dlg) { draw_log_bar(); XFlush(dpy); } }
         { static int last_tx=-1; int t_=tx_active(); if(t_!=last_tx) { last_tx=t_; if(!rig_dlg&&!mac_dlg&&!log_dlg&&!pk_dlg && !lk_dlg&&!lvl_dlg) draw(); } }   /* TX started/ended by itself (Auto TX, time limit, PTT error): redraw the red frame, chip and button */
         { static int last_rows=-1; int rr_=rx_rows(); if(rr_!=last_rows) { last_rows=rr_; if(!rig_dlg&&!mac_dlg&&!log_dlg&&!pk_dlg && !lk_dlg&&!lvl_dlg) draw(); } }   /* channel count changed (also by Auto RX): redraw the whole layout, no stale TX line in the RX area */
@@ -3662,8 +3718,8 @@ int main(int argc,char **argv) {
             { static int lt=0;
               if(++lt>=5 && !rig_dlg && !mac_dlg && !log_dlg && !pk_dlg && !lk_dlg&&!lvl_dlg) { lt=0; log_scan(); draw_log_bar(); } }
             if (!rig_dlg && !mac_dlg && !log_dlg && !pk_dlg && !lk_dlg&&!lvl_dlg) draw_decode_text_line();
-            if (!audio_menu && !rig_dlg && !mac_dlg && !log_dlg && !pk_dlg && !lk_dlg&&!lvl_dlg) draw_tx_line();
-            if (!audio_menu && !rig_dlg && !mac_dlg && !log_dlg && !pk_dlg && !lk_dlg&&!lvl_dlg) {
+            if (!audio_menu && !band_menu && !rig_dlg && !mac_dlg && !log_dlg && !pk_dlg && !lk_dlg&&!lvl_dlg) draw_tx_line();
+            if (!audio_menu && !band_menu && !rig_dlg && !mac_dlg && !log_dlg && !pk_dlg && !lk_dlg&&!lvl_dlg) {
                 int left=48, plotw=width-66;
                 int wx=left, wy=112, ww=plotw, wh=WF_H;
                 scope_update();
